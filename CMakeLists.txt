@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(Wednesday VERSION 0.1.0 LANGUAGES CXX)
+
+include(CTest)
+
+add_library(wednesday_core
+    src/core/EngineContext.cpp
+    src/core/Logger.cpp
+    src/core/WorkerPool.cpp
+)
+target_include_directories(wednesday_core PUBLIC include)
+target_compile_features(wednesday_core PUBLIC cxx_std_20)
+set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
+
+add_executable(wednesday
+    tools/cli/main.cpp
+    tests/CoreTests.cpp
+    tests/TestRunner.cpp
+    tests/WorkerPoolTests.cpp
+)
+target_link_libraries(wednesday PRIVATE wednesday_core)
+target_include_directories(wednesday PRIVATE tests)
+target_compile_features(wednesday PRIVATE cxx_std_20)
+target_compile_definitions(wednesday PRIVATE WEDNESDAY_VERSION="${PROJECT_VERSION}")
+set_target_properties(wednesday PROPERTIES CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    target_compile_options(wednesday_core PRIVATE /W4 /permissive-)
+    target_compile_options(wednesday PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(wednesday PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(BUILD_TESTING)
+    add_test(NAME wednesday-cli-tests COMMAND wednesday test)
+    add_test(NAME wednesday-help COMMAND wednesday --help)
+    add_test(NAME wednesday-version COMMAND wednesday --version)
+    add_test(NAME wednesday-empty-suite COMMAND wednesday test --suite missing --workers 1)
+    set_tests_properties(wednesday-empty-suite PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME wednesday-invalid-worker-count COMMAND wednesday test --workers 0)
+    set_tests_properties(wednesday-invalid-worker-count PROPERTIES WILL_FAIL TRUE)
+endif()

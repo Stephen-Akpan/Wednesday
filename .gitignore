@@ -1,0 +1,12 @@
+/build/
+/build-*/
+/.xmake/
+/.vs/
+/cmake-build-*/
+/out/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+*.o

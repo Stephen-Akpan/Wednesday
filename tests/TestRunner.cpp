@@ -1,0 +1,66 @@
+#include "TestRunner.hpp"
+
+#include <exception>
+#include <ostream>
+#include <string>
+
+namespace wednesday::tests
+{
+    void register_core_tests(std::vector<TestCase>& r_tests);
+    void register_worker_pool_tests(std::vector<TestCase>& r_tests);
+
+    std::vector<TestCase> make_test_cases()
+    {
+        std::vector<TestCase> tests;
+        register_core_tests(tests);
+        register_worker_pool_tests(tests);
+        return tests;
+    }
+
+    int run_tests(
+        const std::vector<TestCase>& p_tests,
+        std::string_view p_suite,
+        const TestOptions& p_options,
+        std::ostream& p_output)
+    {
+        std::size_t selected = 0;
+        std::size_t passed = 0;
+        std::size_t failed = 0;
+
+        for (const TestCase& test : p_tests)
+        {
+            if (p_suite != "all" && p_suite != test.suite)
+                continue;
+
+            ++selected;
+            try
+            {
+                test.run(p_options);
+                ++passed;
+                p_output << "[PASS] " << test.suite << '/' << test.name << '\n';
+            }
+            catch (const std::exception& exception)
+            {
+                ++failed;
+                p_output << "[FAIL] " << test.suite << '/' << test.name
+                    << ": " << exception.what() << '\n';
+            }
+            catch (...)
+            {
+                ++failed;
+                p_output << "[FAIL] " << test.suite << '/' << test.name
+                    << ": unknown exception\n";
+            }
+        }
+
+        if (selected == 0)
+        {
+            p_output << "No tests discovered for suite '" << p_suite << "'.\n";
+            return 3;
+        }
+
+        p_output << passed << " passed, " << failed << " failed, "
+            << selected << " selected; worker_count=" << p_options.worker_count << ".\n";
+        return failed == 0 ? 0 : 1;
+    }
+}
