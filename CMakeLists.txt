@@ -12,6 +12,7 @@ add_library(wednesday_core
     src/core/EngineContext.cpp
     src/core/Logger.cpp
     src/core/WorkerPool.cpp
+    src/scene/World.cpp
 )
 target_include_directories(wednesday_core PUBLIC include)
 target_compile_features(wednesday_core PUBLIC cxx_std_20)
@@ -23,6 +24,7 @@ add_executable(wednesday
     tests/MathTests.cpp
     tests/TestRunner.cpp
     tests/WorkerPoolTests.cpp
+    tests/WorldTests.cpp
 )
 target_link_libraries(wednesday PRIVATE wednesday_core wednesday_math)
 target_include_directories(wednesday PRIVATE tests)
@@ -40,6 +42,7 @@ endif()
 
 if(BUILD_TESTING)
     add_test(NAME wednesday-cli-tests COMMAND wednesday test)
+    add_test(NAME wednesday-world-tests COMMAND wednesday test --suite world --workers 1)
     add_test(NAME wednesday-help COMMAND wednesday --help)
     add_test(NAME wednesday-version COMMAND wednesday --version)
     add_test(NAME wednesday-empty-suite COMMAND wednesday test --suite missing --workers 1)

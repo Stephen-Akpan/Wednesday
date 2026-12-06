@@ -4,10 +4,11 @@
 #include <ostream>
 #include <string>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     void register_core_tests(std::vector<TestCase>& r_tests);
     void register_math_tests(std::vector<TestCase>& r_tests);
+    void register_world_tests(std::vector<TestCase>& r_tests);
     void register_worker_pool_tests(std::vector<TestCase>& r_tests);
 
     std::vector<TestCase> make_test_cases()
@@ -15,6 +16,7 @@ namespace wednesday::tests
         std::vector<TestCase> tests;
         register_core_tests(tests);
         register_math_tests(tests);
+        register_world_tests(tests);
         register_worker_pool_tests(tests);
         return tests;
     }

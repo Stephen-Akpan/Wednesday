@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace wednesday
+namespace Wesd
 {
     EngineContext::EngineContext(const EngineConfig& p_config, std::ostream& p_log_output)
         : m_logger(p_log_output),

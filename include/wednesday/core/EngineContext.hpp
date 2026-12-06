@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <iosfwd>
 
-namespace wednesday
+namespace Wesd
 {
     struct EngineConfig
     {

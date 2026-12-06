@@ -8,11 +8,11 @@
 #include <limits>
 #include <type_traits>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     namespace
     {
-        using namespace wednesday::math;
+        using namespace Wesd::math;
 
         void scalar_policy_is_fixed_float(const TestOptions&)
         {

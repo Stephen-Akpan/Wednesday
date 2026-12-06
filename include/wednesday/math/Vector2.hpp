@@ -6,7 +6,7 @@
 
 #include <cmath>
 
-namespace wednesday::math
+namespace Wesd::math
 {
     struct Vector2
     {
@@ -51,13 +51,13 @@ namespace wednesday::math
 
         bool is_finite() const noexcept
         {
-            return wednesday::math::is_finite(x) && wednesday::math::is_finite(y);
+            return Wesd::math::is_finite(x) && Wesd::math::is_finite(y);
         }
 
         bool is_equal_approx(const Vector2& p_other) const noexcept
         {
-            return wednesday::math::is_equal_approx(x, p_other.x) &&
-                wednesday::math::is_equal_approx(y, p_other.y);
+            return Wesd::math::is_equal_approx(x, p_other.x) &&
+                Wesd::math::is_equal_approx(y, p_other.y);
         }
 
         constexpr Vector2 operator+(const Vector2& p_other) const noexcept

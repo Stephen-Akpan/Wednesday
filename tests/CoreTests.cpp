@@ -6,7 +6,7 @@
 
 #include <sstream>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     namespace
     {

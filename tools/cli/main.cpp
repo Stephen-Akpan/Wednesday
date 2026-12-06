@@ -24,7 +24,7 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|math|scheduler] [--workers N|auto]\n";
+            << "  wednesday test [--suite all|core|math|world|scheduler] [--workers N|auto]\n";
     }
 
     std::size_t automatic_worker_count()
@@ -92,8 +92,8 @@ namespace
             }
         }
 
-        const auto tests = wednesday::tests::make_test_cases();
-        const int result = wednesday::tests::run_tests(
+        const auto tests = Wesd::tests::make_test_cases();
+        const int result = Wesd::tests::run_tests(
             tests, suite, { worker_count }, std::cout);
         if (result == no_tests_error)
             return no_tests_error;

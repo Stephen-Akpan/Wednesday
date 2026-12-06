@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     inline void require(bool p_condition, const char* p_message)
     {

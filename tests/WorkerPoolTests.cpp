@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     namespace
     {

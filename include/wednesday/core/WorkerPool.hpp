@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace wednesday
+namespace Wesd
 {
     enum class TaskSubmissionError
     {

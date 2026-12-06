@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-namespace wednesday::tests
+namespace Wesd::tests
 {
     struct TestOptions
     {

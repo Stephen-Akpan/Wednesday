@@ -9,13 +9,17 @@ platform-specific code will be isolated behind interfaces.
 
 ## Status
 
-Phase 1 is complete. Phase 2 planning and the first isolated math adaptation
-are underway; see [`docs/PHASE_2_PLAN.md`](docs/PHASE_2_PLAN.md). The project
-uses CMake and CTest for the headless core and CLI. CMake was selected after
-both CMake/CTest and xmake passed disposable Windows x64 probes; CMake
-provides the simplest dependency-free path to configure, build, and invoke
-the same CLI tests from local development and CI. The legacy xmake project is
-not copied.
+Phase 1 is complete. Phase 2 planning and implementation are underway; the
+first slice adds isolated math primitives and a handle-based world hierarchy.
+See [`docs/PHASE_2_PLAN.md`](docs/PHASE_2_PLAN.md). The main engine namespace
+is `Wesd`; the project, targets, executable, and include path remain Wednesday-
+branded.
+
+The project uses CMake and CTest for the headless core and CLI. CMake was
+selected after both CMake/CTest and xmake passed disposable Windows x64
+probes; CMake provides the simplest dependency-free path to configure, build,
+and invoke the same CLI tests from local development and CI. The legacy xmake
+project is not copied.
 
 Configure, build, and test with:
 

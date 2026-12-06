@@ -4,7 +4,7 @@
 
 #include <cmath>
 
-namespace wednesday::math
+namespace Wesd::math
 {
     using Real = float;
 

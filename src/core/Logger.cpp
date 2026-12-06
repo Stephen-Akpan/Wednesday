@@ -2,7 +2,7 @@
 
 #include <ostream>
 
-namespace wednesday
+namespace Wesd
 {
     namespace
     {

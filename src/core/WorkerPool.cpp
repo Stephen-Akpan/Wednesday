@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-namespace wednesday
+namespace Wesd
 {
     WorkerPool::WorkerPool(
         std::size_t p_worker_count,

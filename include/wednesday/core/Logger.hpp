@@ -4,7 +4,7 @@
 #include <mutex>
 #include <string_view>
 
-namespace wednesday
+namespace Wesd
 {
     enum class LogLevel
     {
