@@ -7,12 +7,14 @@
 namespace wednesday::tests
 {
     void register_core_tests(std::vector<TestCase>& r_tests);
+    void register_math_tests(std::vector<TestCase>& r_tests);
     void register_worker_pool_tests(std::vector<TestCase>& r_tests);
 
     std::vector<TestCase> make_test_cases()
     {
         std::vector<TestCase> tests;
         register_core_tests(tests);
+        register_math_tests(tests);
         register_worker_pool_tests(tests);
         return tests;
     }

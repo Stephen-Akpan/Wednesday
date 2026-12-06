@@ -4,6 +4,10 @@ project(Wednesday VERSION 0.1.0 LANGUAGES CXX)
 
 include(CTest)
 
+add_library(wednesday_math INTERFACE)
+target_include_directories(wednesday_math INTERFACE include)
+target_compile_features(wednesday_math INTERFACE cxx_std_20)
+
 add_library(wednesday_core
     src/core/EngineContext.cpp
     src/core/Logger.cpp
@@ -16,10 +20,11 @@ set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
 add_executable(wednesday
     tools/cli/main.cpp
     tests/CoreTests.cpp
+    tests/MathTests.cpp
     tests/TestRunner.cpp
     tests/WorkerPoolTests.cpp
 )
-target_link_libraries(wednesday PRIVATE wednesday_core)
+target_link_libraries(wednesday PRIVATE wednesday_core wednesday_math)
 target_include_directories(wednesday PRIVATE tests)
 target_compile_features(wednesday PRIVATE cxx_std_20)
 target_compile_definitions(wednesday PRIVATE WEDNESDAY_VERSION="${PROJECT_VERSION}")

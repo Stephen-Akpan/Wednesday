@@ -24,7 +24,7 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|scheduler] [--workers N|auto]\n";
+            << "  wednesday test [--suite all|core|math|scheduler] [--workers N|auto]\n";
     }
 
     std::size_t automatic_worker_count()
