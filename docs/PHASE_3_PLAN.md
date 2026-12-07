@@ -146,17 +146,20 @@ and notice; do not copy the old importer or its large dependency graph.
 - Debug and Release CLI/CTest tests pass; no graphics, audio, physics, or
   scripting dependencies leak into `wednesday_core`.
 
-## Decisions to confirm before implementation
+## Confirmed decisions
 
-1. Accept glTF/GLB with static meshes, node hierarchy, basic PBR materials,
-   and image data as the initial import scope; defer skins/animations?
-2. Use shared typed handles that pin immutable CPU data, with cache eviction
-   only after the final handle is released?
-3. Should individual cancellation be supported in the first pipeline, with
-   cooperative cancellation only after all request consumers release it?
-4. Which asset import behavior must be included in the first headless CLI
-   milestone: validation/report only, or an optional normalized intermediate
-   asset output as well?
+- **Format/content:** glTF and GLB; static triangle meshes, node hierarchy,
+  basic PBR material properties, and images. Defer skins and animation clips.
+- **Lifetime:** shared typed handles pin immutable CPU data; cache eviction
+  applies only after the final live handle is released.
+- **Cancellation:** cancellation is per consumer. Keep shared work while any
+  consumer remains; once all cancel, use cooperative cancellation and suppress
+  publication. Do not promise forced thread termination.
+- **CLI:** validate/import and print a deterministic report only. Do not create
+  a normalized intermediate asset format in the first milestone.
+
+The parser and image-decoder versions, licenses, and pinned acquisition
+mechanism remain a dependency gate in implementation step 1.
 
 ## Explicitly deferred
 

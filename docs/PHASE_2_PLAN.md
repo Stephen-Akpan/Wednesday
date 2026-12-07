@@ -25,8 +25,8 @@ independently of legacy engine infrastructure.
   ignored only for the supported schema version.
 - **Phase 3 direction:** keep imported resources immutable and CPU-only, with
   worker-side preparation and owner-thread publication. See
-  [`PHASE_3_PLAN.md`](PHASE_3_PLAN.md); its importer and cancellation choices
-  remain proposed until confirmed.
+  [`PHASE_3_PLAN.md`](PHASE_3_PLAN.md) for the confirmed glTF/GLB content
+  scope, handle lifetime, cancellation, and CLI report behavior.
 - Keep lifecycle callbacks serial and on the world-owning thread. The worker
   pool may process independent immutable data, but jobs must not mutate the
   live world or retain node pointers.

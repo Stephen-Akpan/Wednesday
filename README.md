@@ -16,8 +16,8 @@ deferred scene replacement, and versioned project/scene JSON. See
 legacy-core compatibility gate. The main engine namespace is `Wesd`; the
 project, targets, executable, and include path remain Wednesday-branded.
 Phase 3's asset-pipeline proposal is in
-[`docs/PHASE_3_PLAN.md`](docs/PHASE_3_PLAN.md); its importer scope and request
-cancellation/cache decisions should be confirmed before implementation.
+[`docs/PHASE_3_PLAN.md`](docs/PHASE_3_PLAN.md); its initial importer scope,
+resource-handle lifetime, cancellation model, and CLI output are confirmed.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
