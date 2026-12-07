@@ -8,12 +8,25 @@ lifecycle traversal, deferred structural changes, and versioned project/scene
 files. Bring in selected legacy math only after making it compile and behave
 independently of legacy engine infrastructure.
 
-## Confirmed direction and current state
+## Confirmed direction and implementation status
 
 - **World model:** hierarchy-first scene graph, confirmed by the user. Do not
   introduce a full ECS in this phase.
 - **Math scalar:** fixed `float`, confirmed by the user. Do not make precision
   a build-time switch or serialize transforms using platform-dependent types.
+- **Reparenting:** preserve local transform; reparenting does not emit exit/enter
+  when the node remains in the same active world.
+- **Lifecycle cadence:** Phase 2 provides variable-step process only. Fixed-step
+  simulation belongs with the Phase 4 physics integration.
+- **Persistent identity:** use monotonically assigned 64-bit IDs unique within
+  a scene; runtime world/slot/generation handles remain separate.
+- **Serialization:** use versioned JSON with `nlohmann/json` pinned in CMake;
+  project paths resolve relative to the manifest. Unknown additive fields are
+  ignored only for the supported schema version.
+- **Phase 3 direction:** keep imported resources immutable and CPU-only, with
+  worker-side preparation and owner-thread publication. See
+  [`PHASE_3_PLAN.md`](PHASE_3_PLAN.md); its importer and cancellation choices
+  remain proposed until confirmed.
 - Keep lifecycle callbacks serial and on the world-owning thread. The worker
   pool may process independent immutable data, but jobs must not mutate the
   live world or retain node pointers.
@@ -21,9 +34,13 @@ independently of legacy engine infrastructure.
   names, and include-directory layout remain `Wednesday`-branded.
 - Carnage and the old scene format remain read-only behavioral references.
   Import/migration is not part of this phase.
-- Phase 1 uses standard C++ containers and contains no legacy math or template
-  library code. Phase 2 has started a dependency-isolated adaptation of the
-  legacy `Vector2`/`Vector3` foundations and a handle-based world skeleton.
+- Phase 1 uses standard C++ containers. Phase 2 now provides dependency-
+  isolated `Vector2`, `Vector3`, `Quaternion`, `Basis`, and `Transform3D`
+  primitives, the world/lifecycle model, and versioned persistence.
+- Phase 2 acceptance is complete on Windows x64: Debug and Release builds and
+  all registered CLI/CTest checks pass. The legacy allocator/container gate
+  produced a defer decision rather than importing unsafe infrastructure; see
+  the compatibility findings below.
 
 ## Phase boundaries
 
@@ -66,8 +83,8 @@ Out of scope:
   cross-thread lookups and node access fail explicitly. The initial visitor
   traversals are serial and do not expose mutable child storage.
 - Subtree removal invalidates all descendant handles when the queued mutation
-  commits. Reparenting is not exposed yet; settle local-versus-global
-  transform preservation before adding it.
+  commits. Reparenting preserves local transforms and is queued during
+  traversal.
 - Names are labels, not identity. Duplicate-name lookup behavior must be
   explicit and deterministic.
 
@@ -81,9 +98,8 @@ Out of scope:
   replacement only after all callbacks on the old scene have returned.
 - Keep callbacks serial in this phase. Define which thread owns a `World` and
   how misuse is detected. Do not let worker jobs retain raw node pointers.
-- Decide whether Phase 2 introduces both variable-step update and a fixed-step
-  hook, or only defines the lifecycle contract that physics will later use.
-  Do not simulate physics in this phase.
+- Phase 2 has a variable-step process callback only. Do not simulate physics
+  or add a fixed-step contract before the physics design.
 
 ### Transform semantics
 
@@ -109,9 +125,8 @@ Out of scope:
 - Define required fields, version-specific defaults, unknown-field handling,
   and whether save output is canonical. Preserve child order and make output
   deterministic where practical.
-- Evaluate a small, maintained JSON library and its licensing, pinning, and
-  CI acquisition behavior before adding it. Do not hand-roll a parser without
-  a clear, tested reason.
+- Pin the JSON library and keep its acquisition reproducible in CI. Do not
+  hand-roll a parser.
 - Do not silently interpret legacy `.wproj`/`.scene.json` files as the new
   format. Keep the legacy fixture set outside normal acceptance tests.
 
@@ -158,14 +173,12 @@ Template-type assessment:
   internal storage initially. Runtime handles should be a new generation-
   checked type, not a direct reuse of the legacy `RID`.
 
-The initial Phase 2 implementation combines a small compile-and-test math
-spike with an explicit template reuse decision, not a bulk copy of the old
-`core` directories. The `Vector2`/`Vector3` adaptation is under
-`include/wednesday/math/`; it intentionally omits the old engine's macros,
-string conversions, and custom allocator dependencies. A hierarchy/handle
-slice now lives under `include/wednesday/scene/World.hpp`; it deliberately
-uses standard ownership and containers while the old allocator/template
-integration is evaluated.
+The Phase 2 implementation combines an independently tested math module with
+an explicit template reuse decision, not a bulk copy of the old `core`
+directories. The adapted math types are under `include/wednesday/math/`; they
+intentionally omit the old engine's macros, string conversions, and custom
+allocator dependencies. The world and scene-host APIs under
+`include/wednesday/scene/` use standard ownership and containers.
 
 The user reports that the legacy atomics, allocator, template types, string,
 and spdlog integration were fully tested in their original engine. That
@@ -195,28 +208,56 @@ Phase 2; adoption should happen before world and resource storage APIs harden,
 not as a late cleanup. The template/string migration can follow once the
 allocator decision is evidenced and each type has a bounded dependency set.
 
-## Work sequence
+### Compatibility gate outcome
 
-1. **Design and reuse gate:** fixed `float` and hierarchy-first are confirmed.
-   Settle persistent-ID shape, reparent semantics, file schema versioning,
-   and JSON dependency. Record ownership, serialization impact, and
-   verification before adding those APIs.
-2. **Math spike:** the initial `Vector2`/`Vector3` foundation is implemented
-   under `Wesd::math` and tested independently of the legacy tree. Extend it
-   only with operations required by hierarchy and serialization.
-3. **World and hierarchy:** the initial `World`/`Node` hierarchy, world-scoped
-   generation-checked handles, safe-point add/remove, owner-thread checks,
-   serial traversal, and ancestor-composed translation are implemented.
-   Reparenting and rotation/scale remain subsequent work.
-4. **Lifecycle and deferred edits:** implement stable traversal, lifecycle
-   ordering, safe-point edit application, and deferred scene replacement.
-   Verify callback-driven add/remove/reparent and scene replacement.
-5. **Versioned persistence:** implement project/scene encoding, decoding, and
-   validation, then add a small fixture and round-trip tests. Do not add a
-   legacy importer.
-6. **CLI and CI:** add headless commands for validating/inspecting a new
-   project or scene, register all tests, and exercise the same checks in
-   Windows x64 Debug and Release.
+- Keep `std::atomic` in the new core. The legacy `AtomicNumber` wraps
+  `std::atomic` but imposes an `is_always_lock_free` static assertion on every
+  instantiated type and imports legacy typedef/macros; no new-engine consumer
+  needs that wrapper today.
+- Do not adopt the legacy allocator as-is. `Memory::realloc_static` updates
+  allocation metadata/accounting before `realloc` succeeds, so a failed
+  reallocation can corrupt the still-live block's size/accounting. Its padded
+  zero-size reallocation path frees directly without decrementing the
+  allocation counter. `Memory.hpp` also introduces custom global `operator
+  new` overloads and allocation macros, which are too broad for the new core.
+- Do not adopt `TypedAllocator` as a standard allocator. Its `allocate` passes
+  the argument directly as bytes to `Memory::alloc_static`, while typed
+  allocator callers commonly specify element counts; the old API does not
+  establish a safe, standard allocator contract.
+- Defer `SharedData`, `Vector`, `HashMap`, `HashSet`, and `String`. Their
+  dependency chain includes the legacy allocator, error/assert macros,
+  allocation layout assumptions, and copy-on-write behavior. The referenced
+  `vendor/spdlog` include directory is absent from the inspected legacy
+  workspace, although the old `String` and logging headers include spdlog.
+- The inspected legacy engine tree contains no `*Test*` files that can be run
+  as a focused acceptance suite here. This does not invalidate the user's
+  historical testing; it means those tests are not available in this checkout
+  to establish new-engine compatibility.
+- Reconsider components individually only when a measured Phase 3+ need exists.
+  First repair and test allocator failure/size/alignment semantics in isolation;
+  then evaluate atomics, containers, and strings against Wednesday-specific
+  tests. Do not make global allocation or broad template migration a Phase 3
+  prerequisite.
+
+## Work sequence and completed outcome
+
+1. **Design and reuse gate — complete:** confirmed fixed `float`, hierarchy-
+   first, scene-local `uint64_t` IDs, local-transform-preserving reparenting,
+   version 1 JSON, and pinned `nlohmann/json` 3.11.3.
+2. **Math — complete:** adapted and tested `Vector2`, `Vector3`, `Quaternion`,
+   `Basis`, and `Transform3D`; singular inverse and non-finite math inputs are
+   rejected or explicitly represented.
+3. **World and hierarchy — complete:** implemented world-scoped generational
+   handles, persistent IDs, full ancestor transform composition, stable child
+   order, deferred add/remove/reparent, and owner-thread checks.
+4. **Lifecycle and deferred edits — complete:** added serial enter/process/exit
+   callbacks, safe-point active subtree lifecycle, and `SceneHost` replacement
+   after callbacks and queued mutations return.
+5. **Versioned persistence — complete:** added deterministic scene/project
+   JSON, relative project paths, validation, fixtures, and round-trip/error
+   tests. No legacy importer was added.
+6. **CLI and CI — complete:** added `validate`/`inspect`, CTest fixture checks,
+   and retained the Windows x64 Debug/Release CI matrix.
 
 ## Acceptance tests and exit gate
 
@@ -235,7 +276,7 @@ allocator decision is evidenced and each type has a bounded dependency set.
   build outputs. Debug and Release CMake/CTest checks pass on Windows x64.
 - The legacy math subset builds without legacy engine headers or runtime
   dependencies; selected template utilities have a documented keep/adapt/
-  replace decision and focused tests.
+  replace decision based on source compatibility findings.
 
 ## Decisions intentionally deferred
 

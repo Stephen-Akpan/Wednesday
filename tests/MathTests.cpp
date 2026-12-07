@@ -4,6 +4,7 @@
 #include "wednesday/math/Scalar.hpp"
 #include "wednesday/math/Vector2.hpp"
 #include "wednesday/math/Vector3.hpp"
+#include "wednesday/math/Transform3D.hpp"
 
 #include <limits>
 #include <type_traits>
@@ -52,6 +53,36 @@ namespace Wesd::tests
             require(!Vector3(std::numeric_limits<Real>::infinity(), 0.0f, 0.0f).is_finite(),
                 "Vector3 accepted a non-finite component");
         }
+
+        void quaternion_and_transform_operations_round_trip(const TestOptions&)
+        {
+            const Quaternion rotation = Quaternion::from_axis_angle(
+                { 0.0f, 0.0f, 1.0f }, radians(90.0f));
+            const Vector3 rotated = rotation.rotate({ 1.0f, 0.0f, 0.0f });
+            require(rotated.is_equal_approx({ 0.0f, 1.0f, 0.0f }),
+                "quaternion rotation was incorrect");
+
+            const Basis scaled_rotation = Basis::from_quaternion(rotation) *
+                Basis::from_scale({ 2.0f, 3.0f, 4.0f });
+            const Transform3D transform(scaled_rotation, { 5.0f, -2.0f, 1.0f });
+            const Vector3 point(1.0f, 2.0f, -1.0f);
+            require(transform.inverse().xform(transform.xform(point)).is_equal_approx(point),
+                "affine transform inverse did not round-trip a point");
+        }
+
+        void singular_transforms_fail_explicitly(const TestOptions&)
+        {
+            bool rejected = false;
+            try
+            {
+                (void)Basis::from_scale({ 1.0f, 0.0f, 1.0f }).inverse();
+            }
+            catch (const std::domain_error&)
+            {
+                rejected = true;
+            }
+            require(rejected, "singular basis inverse was not rejected");
+        }
     }
 
     void register_math_tests(std::vector<TestCase>& r_tests)
@@ -59,5 +90,7 @@ namespace Wesd::tests
         r_tests.push_back({ "math", "float-scalar-policy", scalar_policy_is_fixed_float });
         r_tests.push_back({ "math", "vector2", vector2_operations_match_expected_results });
         r_tests.push_back({ "math", "vector3", vector3_operations_match_expected_results });
+        r_tests.push_back({ "math", "quaternion-transform", quaternion_and_transform_operations_round_trip });
+        r_tests.push_back({ "math", "singular-transform", singular_transforms_fail_explicitly });
     }
 }

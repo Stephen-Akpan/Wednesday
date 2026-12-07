@@ -73,9 +73,35 @@ namespace Wesd::math
             return { x - p_other.x, y - p_other.y, z - p_other.z };
         }
 
+        constexpr Vector3& operator+=(const Vector3& p_other) noexcept
+        {
+            x += p_other.x;
+            y += p_other.y;
+            z += p_other.z;
+            return *this;
+        }
+
+        constexpr Vector3& operator-=(const Vector3& p_other) noexcept
+        {
+            x -= p_other.x;
+            y -= p_other.y;
+            z -= p_other.z;
+            return *this;
+        }
+
+        constexpr Vector3 operator-() const noexcept
+        {
+            return { -x, -y, -z };
+        }
+
         constexpr Vector3 operator*(Real p_scalar) const noexcept
         {
             return { x * p_scalar, y * p_scalar, z * p_scalar };
+        }
+
+        constexpr Vector3 operator*(const Vector3& p_other) const noexcept
+        {
+            return { x * p_other.x, y * p_other.y, z * p_other.z };
         }
 
         constexpr Vector3 operator/(Real p_scalar) const noexcept

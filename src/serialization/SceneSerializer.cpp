@@ -1,0 +1,236 @@
+#include "wednesday/serialization/SceneSerializer.hpp"
+
+#include "SerializationIO.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <unordered_set>
+#include <utility>
+
+namespace Wesd::serialization
+{
+    namespace
+    {
+        using Json = nlohmann::json;
+        using scene::Node;
+        using scene::NodeHandle;
+        using scene::PersistentId;
+        using scene::World;
+
+        Json encode_vector(const math::Vector3& p_vector)
+        {
+            return Json::array({ p_vector.x, p_vector.y, p_vector.z });
+        }
+
+        Json encode_node(const World& p_world, NodeHandle p_handle)
+        {
+            const Node* node = p_world.try_get(p_handle);
+            if (!node)
+                throw std::logic_error("cannot serialize a stale scene node");
+
+            const math::Transform3D transform = node->local_transform();
+            Json children = Json::array();
+            for (const NodeHandle child : node->children())
+                children.push_back(encode_node(p_world, child));
+
+            return Json{
+                { "type", "Node" },
+                { "id", node->persistent_id() },
+                { "name", node->name() },
+                { "transform", {
+                    { "basis", Json::array({
+                        encode_vector(transform.basis.x_axis),
+                        encode_vector(transform.basis.y_axis),
+                        encode_vector(transform.basis.z_axis)
+                    }) },
+                    { "origin", encode_vector(transform.origin) }
+                } },
+                { "children", std::move(children) }
+            };
+        }
+
+        const Json& required_field(const Json& p_object, const char* p_name)
+        {
+            if (!p_object.is_object())
+                throw std::invalid_argument("scene document values must be JSON objects");
+            const auto field = p_object.find(p_name);
+            if (field == p_object.end())
+                throw std::invalid_argument(std::string("scene is missing required field '") +
+                    p_name + "'");
+            return *field;
+        }
+
+        std::uint64_t read_version(const Json& p_object)
+        {
+            const Json& version = required_field(p_object, "version");
+            if (version.is_number_unsigned())
+                return version.get<std::uint64_t>();
+            if (!version.is_number_integer())
+                throw std::invalid_argument("scene version must be an integer");
+            const std::int64_t value = version.get<std::int64_t>();
+            if (value < 0)
+                throw std::invalid_argument("scene version must be non-negative");
+            return static_cast<std::uint64_t>(value);
+        }
+
+        math::Real read_real(const Json& p_value, const std::string& p_field)
+        {
+            if (!p_value.is_number())
+                throw std::invalid_argument(p_field + " must be a number");
+            const double value = p_value.get<double>();
+            if (!std::isfinite(value) ||
+                value > std::numeric_limits<math::Real>::max() ||
+                value < -std::numeric_limits<math::Real>::max())
+            {
+                throw std::invalid_argument(p_field + " must be a finite float");
+            }
+            return static_cast<math::Real>(value);
+        }
+
+        math::Vector3 read_vector(const Json& p_value, const std::string& p_field)
+        {
+            if (!p_value.is_array() || p_value.size() != 3)
+                throw std::invalid_argument(p_field + " must contain exactly three numbers");
+            return {
+                read_real(p_value[0], p_field + "[0]"),
+                read_real(p_value[1], p_field + "[1]"),
+                read_real(p_value[2], p_field + "[2]")
+            };
+        }
+
+        math::Transform3D read_transform(const Json& p_node)
+        {
+            const Json& transform = required_field(p_node, "transform");
+            if (!transform.is_object())
+                throw std::invalid_argument("node transform must be an object");
+            const Json& basis = required_field(transform, "basis");
+            if (!basis.is_array() || basis.size() != 3)
+                throw std::invalid_argument("node basis must contain exactly three axes");
+            return {
+                {
+                    read_vector(basis[0], "transform.basis[0]"),
+                    read_vector(basis[1], "transform.basis[1]"),
+                    read_vector(basis[2], "transform.basis[2]")
+                },
+                read_vector(required_field(transform, "origin"), "transform.origin")
+            };
+        }
+
+        PersistentId read_id(const Json& p_node)
+        {
+            const Json& id = required_field(p_node, "id");
+            if (id.is_number_unsigned())
+            {
+                const PersistentId value = id.get<PersistentId>();
+                if (value == 0)
+                    throw std::invalid_argument("node ID must be greater than zero");
+                return value;
+            }
+            if (!id.is_number_integer())
+                throw std::invalid_argument("node ID must be an unsigned integer");
+            const std::int64_t value = id.get<std::int64_t>();
+            if (value <= 0)
+                throw std::invalid_argument("node ID must be greater than zero");
+            return static_cast<PersistentId>(value);
+        }
+
+        NodeHandle decode_node(
+            World& r_world,
+            NodeHandle p_parent,
+            const Json& p_node_json,
+            bool p_is_root,
+            std::unordered_set<PersistentId>& r_ids)
+        {
+            if (!p_node_json.is_object())
+                throw std::invalid_argument("each scene node must be a JSON object");
+            const Json& type = required_field(p_node_json, "type");
+            if (!type.is_string() || type.get<std::string>() != "Node")
+                throw std::invalid_argument("scene contains an unknown node type");
+
+            const PersistentId id = read_id(p_node_json);
+            if (!r_ids.insert(id).second)
+                throw std::invalid_argument("scene contains duplicate persistent node IDs");
+            if (p_is_root && id != 1)
+                throw std::invalid_argument("scene root must use persistent ID 1");
+            if (!p_is_root && id == 1)
+                throw std::invalid_argument("persistent node ID 1 is reserved for the root");
+
+            const Json& name = required_field(p_node_json, "name");
+            if (!name.is_string())
+                throw std::invalid_argument("node name must be a string");
+            if (p_is_root && name.get<std::string>() != "root")
+                throw std::invalid_argument("scene root name must be 'root'");
+            const math::Transform3D transform = read_transform(p_node_json);
+            if (!transform.is_finite())
+                throw std::invalid_argument("node transform contains non-finite values");
+
+            NodeHandle handle = p_parent;
+            if (p_is_root)
+            {
+                handle = r_world.root();
+                r_world.try_get(handle)->set_local_transform(transform);
+            }
+            else
+            {
+                auto node = std::make_unique<Node>(name.get<std::string>());
+                node->set_local_transform(transform);
+                handle = r_world.add_child(
+                    p_parent, std::move(node), id);
+            }
+
+            const Json& children = required_field(p_node_json, "children");
+            if (!children.is_array())
+                throw std::invalid_argument("node children must be an array");
+            for (const Json& child : children)
+                decode_node(r_world, handle, child, false, r_ids);
+            return handle;
+        }
+    }
+
+    std::string serialize_scene(const scene::World& p_world)
+    {
+        return Json{
+            { "format", "wednesday.scene" },
+            { "version", 1 },
+            { "root", encode_node(p_world, p_world.root()) }
+        }.dump(2) + "\n";
+    }
+
+    std::unique_ptr<scene::World> deserialize_scene(std::string_view p_json)
+    {
+        const Json document = detail::parse_json(p_json, "scene");
+        if (!document.is_object())
+            throw std::invalid_argument("scene document root must be a JSON object");
+        const Json& format = required_field(document, "format");
+        if (!format.is_string() || format.get<std::string>() != "wednesday.scene")
+            throw std::invalid_argument("unrecognized scene format");
+        if (read_version(document) != 1)
+            throw std::invalid_argument("unsupported scene schema version");
+
+        std::unique_ptr<scene::World> world = std::make_unique<scene::World>();
+        std::unordered_set<PersistentId> ids;
+        decode_node(
+            *world, {}, required_field(document, "root"), true, ids);
+        return world;
+    }
+
+    void save_scene_file(const scene::World& p_world, const std::filesystem::path& p_path)
+    {
+        detail::write_text_file(p_path, serialize_scene(p_world));
+    }
+
+    std::unique_ptr<scene::World> load_scene_file(const std::filesystem::path& p_path)
+    {
+        try
+        {
+            return deserialize_scene(detail::read_text_file(p_path));
+        }
+        catch (const std::exception& exception)
+        {
+            throw std::runtime_error(p_path.string() + ": " + exception.what());
+        }
+    }
+}

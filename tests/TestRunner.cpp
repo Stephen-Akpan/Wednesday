@@ -8,6 +8,8 @@ namespace Wesd::tests
 {
     void register_core_tests(std::vector<TestCase>& r_tests);
     void register_math_tests(std::vector<TestCase>& r_tests);
+    void register_scene_host_tests(std::vector<TestCase>& r_tests);
+    void register_serialization_tests(std::vector<TestCase>& r_tests);
     void register_world_tests(std::vector<TestCase>& r_tests);
     void register_worker_pool_tests(std::vector<TestCase>& r_tests);
 
@@ -16,6 +18,8 @@ namespace Wesd::tests
         std::vector<TestCase> tests;
         register_core_tests(tests);
         register_math_tests(tests);
+        register_scene_host_tests(tests);
+        register_serialization_tests(tests);
         register_world_tests(tests);
         register_worker_pool_tests(tests);
         return tests;

@@ -1,0 +1,33 @@
+{
+  "format": "wednesday.scene",
+  "root": {
+    "children": [
+      {
+        "children": [],
+        "id": 2,
+        "name": "sample",
+        "transform": {
+          "basis": [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0]
+          ],
+          "origin": [1.0, 2.0, 3.0]
+        },
+        "type": "Node"
+      }
+    ],
+    "id": 1,
+    "name": "root",
+    "transform": {
+      "basis": [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0]
+      ],
+      "origin": [0.0, 0.0, 0.0]
+    },
+    "type": "Node"
+  },
+  "version": 1
+}

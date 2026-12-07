@@ -9,17 +9,21 @@ platform-specific code will be isolated behind interfaces.
 
 ## Status
 
-Phase 1 is complete. Phase 2 planning and implementation are underway; the
-first slice adds isolated math primitives and a handle-based world hierarchy.
-See [`docs/PHASE_2_PLAN.md`](docs/PHASE_2_PLAN.md). The main engine namespace
-is `Wesd`; the project, targets, executable, and include path remain Wednesday-
-branded.
+Phases 1 and 2 are complete. The headless core includes isolated math
+primitives, a handle-based scene hierarchy with serial lifecycle callbacks,
+deferred scene replacement, and versioned project/scene JSON. See
+[`docs/PHASE_2_PLAN.md`](docs/PHASE_2_PLAN.md) for design decisions and the
+legacy-core compatibility gate. The main engine namespace is `Wesd`; the
+project, targets, executable, and include path remain Wednesday-branded.
+Phase 3's asset-pipeline proposal is in
+[`docs/PHASE_3_PLAN.md`](docs/PHASE_3_PLAN.md); its importer scope and request
+cancellation/cache decisions should be confirmed before implementation.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
-probes; CMake provides the simplest dependency-free path to configure, build,
-and invoke the same CLI tests from local development and CI. The legacy xmake
-project is not copied.
+probes; CMake provides the simplest path to configure, build, and invoke the
+same CLI tests from local development and CI. The legacy xmake project is not
+copied.
 
 Configure, build, and test with:
 
@@ -29,9 +33,17 @@ cmake --build build --config Debug --parallel
 ctest --test-dir build -C Debug --output-on-failure
 .\build\Debug\wednesday.exe --help
 .\build\Debug\wednesday.exe test --suite scheduler --workers 1
+.\build\Debug\wednesday.exe validate .\tests\fixtures\minimal.wproj.json
+.\build\Debug\wednesday.exe inspect .\tests\fixtures\minimal.wscene.json
 ```
 
 In Visual Studio generators, use `--config Release` to build or test Release.
+The versioned JSON serializers use `nlohmann/json` 3.11.3, fetched and
+SHA-256-pinned by CMake. New project and scene files use `.wproj.json` and
+`.wscene.json`; legacy `.wproj` and `.scene.json` files are not implicitly
+loaded. `SceneHost::stop()` explicitly exits the active scene; lifecycle
+callbacks are owner-thread-only and serial.
+
 No GitHub remote has been added yet.
 
 `EngineContext` owns the logger and worker pool, while the supplied log

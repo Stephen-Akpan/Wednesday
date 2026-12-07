@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wednesday/math/Vector3.hpp"
+#include "wednesday/math/Transform3D.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -8,11 +8,13 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace Wesd::scene
 {
     class World;
+    using PersistentId = std::uint64_t;
 
     class NodeHandle
     {
@@ -62,12 +64,20 @@ namespace Wesd::scene
         Node& operator=(const Node&) = delete;
 
         std::string name() const;
-        NodeHandle handle() const noexcept;
+        NodeHandle handle() const;
+        PersistentId persistent_id() const;
         NodeHandle parent() const;
         std::vector<NodeHandle> children() const;
 
         math::Vector3 local_position() const;
         void set_local_position(const math::Vector3& p_position);
+        math::Transform3D local_transform() const;
+        void set_local_transform(const math::Transform3D& p_transform);
+
+    protected:
+        virtual void on_enter_tree();
+        virtual void on_process(float p_delta);
+        virtual void on_exit_tree();
 
     private:
         friend class World;
@@ -77,9 +87,11 @@ namespace Wesd::scene
         std::string m_name;
         std::thread::id m_owner_thread;
         NodeHandle m_handle;
+        PersistentId m_persistent_id = 0;
         NodeHandle m_parent;
         std::vector<NodeHandle> m_children;
-        math::Vector3 m_local_position;
+        math::Transform3D m_local_transform;
+        bool m_entered = false;
     };
 
     class World
@@ -93,14 +105,25 @@ namespace Wesd::scene
         World(const World&) = delete;
         World& operator=(const World&) = delete;
 
-        NodeHandle root() const noexcept;
-        NodeHandle add_child(NodeHandle p_parent, std::unique_ptr<Node> p_node);
+        NodeHandle root() const;
+        NodeHandle add_child(
+            NodeHandle p_parent,
+            std::unique_ptr<Node> p_node,
+            PersistentId p_persistent_id = 0);
         void remove_subtree(NodeHandle p_node);
+        void reparent(NodeHandle p_node, NodeHandle p_new_parent);
 
         bool is_valid(NodeHandle p_handle) const;
         Node* try_get(NodeHandle p_handle);
         const Node* try_get(NodeHandle p_handle) const;
+        NodeHandle find_by_persistent_id(PersistentId p_id) const;
         math::Vector3 global_position(NodeHandle p_node) const;
+        math::Transform3D global_transform(NodeHandle p_node) const;
+
+        void enter_tree();
+        void process_tree(float p_delta);
+        void exit_tree();
+        bool is_entered() const;
 
         void visit_parent_first(const Visitor& p_visitor);
         void visit_children_first(const Visitor& p_visitor);
@@ -117,7 +140,8 @@ namespace Wesd::scene
         enum class MutationKind
         {
             AddChild,
-            RemoveSubtree
+            RemoveSubtree,
+            Reparent
         };
 
         struct Mutation
@@ -128,12 +152,21 @@ namespace Wesd::scene
         };
 
         void verify_owner_thread() const;
-        NodeHandle allocate_node(std::unique_ptr<Node> p_node);
+        NodeHandle allocate_node(std::unique_ptr<Node> p_node, PersistentId p_id);
         Node* resolve(NodeHandle p_handle);
         const Node* resolve(NodeHandle p_handle) const;
+        math::Transform3D global_transform_impl(NodeHandle p_node) const;
+        NodeHandle projected_parent(NodeHandle p_node) const;
+        bool would_create_cycle(NodeHandle p_node, NodeHandle p_new_parent) const;
+        bool would_create_projected_cycle(NodeHandle p_node, NodeHandle p_new_parent) const;
         bool has_pending_removal(NodeHandle p_node) const;
+        void discard_pending_subtree_mutations(NodeHandle p_node);
         void attach(NodeHandle p_parent, NodeHandle p_child);
+        void reparent_now(NodeHandle p_node, NodeHandle p_new_parent);
         void destroy_subtree(NodeHandle p_node);
+        void enter_subtree(NodeHandle p_node);
+        void process_subtree(NodeHandle p_node, float p_delta);
+        void exit_subtree(NodeHandle p_node);
         void visit_parent_first_impl(NodeHandle p_node, const Visitor& p_visitor);
         void visit_children_first_impl(NodeHandle p_node, const Visitor& p_visitor);
 
@@ -143,7 +176,11 @@ namespace Wesd::scene
         const std::thread::id m_owner_thread;
         std::vector<Slot> m_slots;
         std::deque<Mutation> m_pending_mutations;
+        std::unordered_map<PersistentId, NodeHandle> m_persistent_ids;
         NodeHandle m_root;
+        PersistentId m_next_persistent_id = 2;
+        bool m_persistent_id_exhausted = false;
+        bool m_entered = false;
         bool m_traversing = false;
     };
 }

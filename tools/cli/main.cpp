@@ -1,9 +1,15 @@
 #include "TestRunner.hpp"
 
+#include "wednesday/serialization/ProjectSerializer.hpp"
+#include "wednesday/serialization/SceneSerializer.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
+#include <filesystem>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 
@@ -24,7 +30,9 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|math|world|scheduler] [--workers N|auto]\n";
+            << "  wednesday test [--suite all|core|math|world|serialization|scheduler] [--workers N|auto]\n"
+            << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
+            << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
 
     std::size_t automatic_worker_count()
@@ -99,6 +107,82 @@ namespace
             return no_tests_error;
         return result;
     }
+
+    bool has_suffix(const std::string& p_value, std::string_view p_suffix)
+    {
+        return p_value.size() >= p_suffix.size() &&
+            p_value.compare(p_value.size() - p_suffix.size(), p_suffix.size(), p_suffix) == 0;
+    }
+
+    std::unique_ptr<Wesd::scene::World> load_target_scene(
+        const std::filesystem::path& p_path,
+        bool& r_is_project,
+        std::filesystem::path& r_scene_path)
+    {
+        const std::string filename = p_path.filename().string();
+        if (has_suffix(filename, ".wproj.json"))
+        {
+            r_is_project = true;
+            const Wesd::serialization::ProjectManifest project =
+                Wesd::serialization::load_project_file(p_path);
+            r_scene_path = Wesd::serialization::resolve_project_scene_path(
+                p_path, project);
+            return Wesd::serialization::load_scene_file(r_scene_path);
+        }
+        if (has_suffix(filename, ".wscene.json"))
+        {
+            r_is_project = false;
+            r_scene_path = p_path;
+            return Wesd::serialization::load_scene_file(p_path);
+        }
+        throw std::invalid_argument(
+            "expected a .wproj.json project or .wscene.json scene file");
+    }
+
+    int run_document_command(int argc, char** argv, bool p_inspect)
+    {
+        if (argc != 3)
+        {
+            std::cerr << "Expected exactly one project or scene path.\n";
+            return usage_error;
+        }
+
+        try
+        {
+            const std::filesystem::path path(argv[2]);
+            bool is_project = false;
+            std::filesystem::path scene_path;
+            std::unique_ptr<Wesd::scene::World> world =
+                load_target_scene(path, is_project, scene_path);
+            if (p_inspect)
+            {
+                std::size_t node_count = 0;
+                world->visit_parent_first(
+                    [&node_count](Wesd::scene::NodeHandle, Wesd::scene::Node&)
+                    {
+                        ++node_count;
+                    });
+                if (is_project)
+                    std::cout << "Project: " << path.string() << '\n';
+                std::cout << "Scene: " << scene_path.string() << '\n'
+                    << "Nodes: " << node_count << '\n';
+            }
+            else if (is_project)
+            {
+                std::cout << "Valid project and scene: " << path.string() << '\n';
+            }
+            else
+            {
+                std::cout << "Valid scene: " << path.string() << '\n';
+            }
+            return 0;
+        }
+        catch (const std::exception& exception)
+        {
+            std::cerr << "Validation failed: " << exception.what() << '\n';
+            return 1;
+        }
+    }
 }
 
 int main(int argc, char** argv)
@@ -118,6 +202,10 @@ int main(int argc, char** argv)
 
     if (std::string_view(argv[1]) == "test")
         return run_test_command(argc, argv);
+    if (std::string_view(argv[1]) == "validate")
+        return run_document_command(argc, argv, false);
+    if (std::string_view(argv[1]) == "inspect")
+        return run_document_command(argc, argv, true);
 
     std::cerr << "Unknown command: " << argv[1] << "\n\n";
     print_usage(std::cerr);
