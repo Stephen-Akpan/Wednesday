@@ -30,7 +30,7 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|math|world|serialization|scheduler] [--workers N|auto]\n"
+            << "  wednesday test [--suite all|core|math|memory|assets|world|serialization|scheduler] [--workers N|auto]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }

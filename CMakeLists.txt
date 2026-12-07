@@ -23,13 +23,15 @@ target_compile_features(wednesday_math INTERFACE cxx_std_20)
 add_library(wednesday_core
     src/core/EngineContext.cpp
     src/core/Logger.cpp
+    src/core/Memory.cpp
     src/core/WorkerPool.cpp
+    src/assets/AssetPipeline.cpp
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
     src/scene/SceneHost.cpp
     src/scene/World.cpp
 )
-target_include_directories(wednesday_core PUBLIC include)
+target_include_directories(wednesday_core PUBLIC include include/wednesday)
 target_compile_features(wednesday_core PUBLIC cxx_std_20)
 target_link_libraries(wednesday_core PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
@@ -37,7 +39,9 @@ set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
 add_executable(wednesday
     tools/cli/main.cpp
     tests/CoreTests.cpp
+    tests/AssetPipelineTests.cpp
     tests/MathTests.cpp
+    tests/MemoryTests.cpp
     tests/SceneHostTests.cpp
     tests/SerializationTests.cpp
     tests/TestRunner.cpp
