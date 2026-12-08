@@ -8,9 +8,10 @@ rendering an imported static glTF/GLB scene through a shared indexed,
 vertex-color pipeline. CPU-side scene preparation has headless tests, and
 three-frame D3D12 and Vulkan static-asset smokes pass on the development
 machine. The implementation slice is complete, but Phase 4 verification is
-not fully closed: automated graphics integration coverage, an exercised
-resize path, and a Release build of the new mesh-rendering path remain
-outstanding. These are explicit carry-over items in
+not fully closed. Opt-in, backend-labelled GPU integration tests now exercise
+an imported-scene draw and resize; both D3D12 and Vulkan pass locally in
+Debug. The Release build of the new mesh-rendering path and pixel-level
+confirmation of visible output remain outstanding carry-over items in
 [`PHASE_5_PLAN.md`](PHASE_5_PLAN.md). Materials, lighting, shadows, batching,
 and renderer-system capabilities are Phase 5 scope, not Phase 4 defects.
 
@@ -186,16 +187,16 @@ slice.
 
 ## Verification carry-over
 
-- The D3D12 and Vulkan three-frame fixture runs are manual local smokes, not
-  separately labelled automated GPU integration tests.
-- Automated coverage still needs to exercise backend/swap-chain startup,
-  imported-scene drawing, resize, and clean shutdown with clear skip reasons
-  when the required device/display is unavailable.
+- Backend-labelled GPU integration tests now exercise backend/swap-chain
+  startup, a bounded imported-scene draw, resize, and shutdown. Tests are
+  opt-in and report environment unavailability as a CTest skip.
+- D3D12 and Vulkan integration tests pass locally in Debug, including a
+  30-frame run and a verified framebuffer/swap-chain resize.
 - Re-run the optional renderer in Release configuration; the recent mesh
   rendering changes have only been verified in Debug.
-- A successful frame count does not yet assert visible scene content. Add a
-  robust content check when practical without relying on brittle screenshot
-  matching.
+- Successful scene runs now report and require indexed-draw submission.
+  Pixel-level confirmation of visible output remains open; use readback or a
+  similarly robust check if practical, not brittle screenshot matching.
 
 ## Explicitly deferred
 

@@ -36,6 +36,16 @@ foreach(required_path IN ITEMS
 endforeach()
 
 option(WEDNESDAY_BUILD_RENDERER "Build the DiligentCore-backed renderer" OFF)
+option(
+    WEDNESDAY_ENABLE_GRAPHICS_TESTS
+    "Register opt-in graphics integration tests that require a display and GPU"
+    OFF
+)
+if(WEDNESDAY_ENABLE_GRAPHICS_TESTS AND NOT WEDNESDAY_BUILD_RENDERER)
+    message(FATAL_ERROR
+        "WEDNESDAY_ENABLE_GRAPHICS_TESTS requires WEDNESDAY_BUILD_RENDERER=ON.")
+endif()
+
 if(WEDNESDAY_BUILD_RENDERER)
     if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR
@@ -177,4 +187,28 @@ if(BUILD_TESTING)
     set_tests_properties(wednesday-empty-suite PROPERTIES WILL_FAIL TRUE)
     add_test(NAME wednesday-invalid-worker-count COMMAND wednesday test --workers 0)
     set_tests_properties(wednesday-invalid-worker-count PROPERTIES WILL_FAIL TRUE)
+
+    if(WEDNESDAY_ENABLE_GRAPHICS_TESTS)
+        set(wednesday_graphics_backends vulkan)
+        if(WIN32)
+            list(PREPEND wednesday_graphics_backends d3d12)
+        endif()
+        foreach(backend IN LISTS wednesday_graphics_backends)
+            add_test(
+                NAME wednesday-render-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.gltf"
+                    --backend ${backend}
+                    --frames 30
+                    --workers 1
+                    --resize-after 2
+                    --resize-to 900x600)
+            set_tests_properties(
+                wednesday-render-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;${backend}"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+        endforeach()
+    endif()
 endif()

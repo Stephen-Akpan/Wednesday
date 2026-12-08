@@ -34,11 +34,13 @@ lighting, and alpha modes are deferred. The architecture and current
 implementation slice are documented in
 [`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md) and
 [`docs/PHASE_4_IMPLEMENTATION_DESIGN.md`](docs/PHASE_4_IMPLEMENTATION_DESIGN.md).
-Phase 4 still needs automated GPU integration/resize coverage and a Release
-build of the mesh path; these gaps are carried into the first milestone of
-[`docs/PHASE_5_PLAN.md`](docs/PHASE_5_PLAN.md). Phase 5 prioritizes material
-and resource contracts, batching/instancing, lighting/shadows, and a
-need-driven render graph before physics and audio integration.
+Opt-in backend-labelled GPU tests now exercise imported-mesh drawing and
+resize; both D3D12 and Vulkan pass locally in Debug. The optional renderer's
+Release build and pixel-level output verification remain open Phase 4
+carry-overs in [`docs/PHASE_5_PLAN.md`](docs/PHASE_5_PLAN.md). Phase 5
+prioritizes material and resource contracts, batching/instancing,
+lighting/shadows, and a need-driven render graph before physics and audio
+integration.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
@@ -71,8 +73,24 @@ To build the optional Diligent renderer on Windows, configure with
 `tests\fixtures\static_triangle.gltf` before the backend option to exercise
 asset import and mesh drawing, for example
 `wednesday.exe render .\tests\fixtures\static_triangle.gltf --backend d3d12 --frames 3 --workers 1`.
+To exercise resize in a bounded run, add
+`--resize-after 2 --resize-to 900x600` and request more than two frames.
 These windowed smokes require a compatible graphics driver and display;
 ordinary tests do not.
+
+Opt-in backend integration tests are registered separately from the default
+headless CTest suite:
+
+```powershell
+cmake -S . -B build-render -A x64 `
+  -DWEDNESDAY_BUILD_RENDERER=ON `
+  -DWEDNESDAY_ENABLE_GRAPHICS_TESTS=ON
+cmake --build build-render --config Debug --parallel
+ctest --test-dir build-render -C Debug -L graphics --output-on-failure
+```
+
+An unavailable display/backend is reported as a CTest skip (exit code 77);
+renderer, asset, or resize failures remain test failures.
 The versioned JSON serializers use `nlohmann/json` 3.11.3, fetched and
 SHA-256-pinned by CMake. New project and scene files use `.wproj.json` and
 `.wscene.json`; legacy `.wproj` and `.scene.json` files are not implicitly

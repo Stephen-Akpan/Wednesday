@@ -2,9 +2,11 @@
 
 ## Status
 
-Planning. Phase 5 prioritizes the renderer before physics and audio integration.
-The Phase 4 static-mesh foundation is usable, but its remaining verification
-gaps are carried into the first Phase 5 milestone.
+Implementation underway. The first Phase 5 slice has added opt-in,
+backend-labelled GPU tests, a deterministic resize probe, and explicit
+environment-unavailable reporting. D3D12 and Vulkan integration tests pass
+locally in Debug. The Release mesh-renderer build and pixel-level content
+verification remain open Phase 4 carry-over items.
 
 ## Goal
 
@@ -22,25 +24,20 @@ general-purpose rendering framework before Wednesday needs it.
 ## Phase 4 carry-over gaps
 
 Phase 4 achieved its first visible vertical slice: the imported static glTF
-fixture renders through D3D12 and Vulkan in local three-frame smokes, and
-headless scene-preparation tests pass. The following items remain unverified
-or incomplete and must be addressed before treating the foundation as fully
-closed:
+fixture renders through D3D12 and Vulkan, and headless scene-preparation tests
+pass. The first Phase 5 implementation now registers opt-in, labelled GPU
+integration tests for backend/device and swap-chain startup, bounded
+imported-scene drawing, resize, and shutdown. Tests remain outside the default
+headless CTest suite, and report environment unavailability as a CTest skip.
 
-- Add a separately labelled GPU integration path for backend/device and
-  swap-chain startup, a bounded imported-scene draw, resize, and clean
-  shutdown. Keep it out of ordinary hardware-independent CTest runs unless a
-  compatible display and backend are explicitly available; report skips with
-  a clear reason.
-- Exercise resize behavior rather than relying only on code inspection. The
-  test must verify that rendering resumes at the new framebuffer size without
-  stale-size resources or a crash.
+The following items remain unverified or incomplete:
+
 - Run and record a Release build of the new static-mesh renderer path, in
   addition to the already verified Debug build and headless tests.
-- A successful frame count alone does not prove that visible geometry was
-  drawn. Add a low-cost content check when practical (for example, controlled
-  readback or a deterministic capture assertion); do not make fragile
-  screenshot matching a prerequisite for the first integration harness.
+- Scene runs now require and report indexed-draw submission, but a draw call
+  does not prove visible pixels. Add a robust content check when practical
+  (for example, controlled readback); do not require fragile screenshot
+  matching.
 
 The D3D12 and Vulkan local smoke results are useful evidence, but do not replace
 repeatable GPU integration coverage. Textures, a full material model,
@@ -99,13 +96,15 @@ deferred by Phase 4 and are Phase 5 work, not Phase 4 defects.
 
 ### 0. Close Phase 4 verification gaps
 
-Implement a labelled graphics integration mode and deterministic resize
-exercise; add clear capability/skip reporting; run Debug and Release builds
-with the optional renderer. Determine a minimal way to establish that the
-fixture produced visible content without making screenshot comparison brittle.
+The labelled integration mode, deterministic resize exercise, and
+environment-unavailable skip reporting are implemented. The remaining work is
+the optional-renderer Release build and deciding whether pixel-level output
+verification is practical without brittle screenshot comparison.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
-or an explicit recorded skip reason; headless CTest remains GPU-independent.
+or an explicit recorded skip reason; optional-renderer Release build verified;
+headless CTest remains GPU-independent. A pixel-level content check remains
+desirable but is not a gate if it requires fragile capture matching.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 

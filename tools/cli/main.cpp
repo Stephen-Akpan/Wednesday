@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cstddef>
 #include <filesystem>
 #include <iostream>
@@ -42,7 +43,8 @@ namespace
             << "  wednesday --version\n"
             << "  wednesday test [--suite all|core|math|memory|assets|importer|render-data|world|serialization|scheduler] [--workers N|auto]\n"
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
-            << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan [--frames N] [--workers N|auto]\n"
+            << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan "
+            << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
@@ -83,6 +85,30 @@ namespace
         if (result.ec != std::errc{} || result.ptr != end || parsed == 0)
             return false;
         r_count = parsed;
+        return true;
+    }
+
+    bool parse_window_dimensions(
+        std::string_view p_value,
+        std::uint32_t& r_width,
+        std::uint32_t& r_height)
+    {
+        const std::size_t separator = p_value.find('x');
+        if (separator == std::string_view::npos)
+            return false;
+
+        std::size_t width = 0;
+        std::size_t height = 0;
+        if (!parse_positive_count(p_value.substr(0, separator), width) ||
+            !parse_positive_count(p_value.substr(separator + 1), height) ||
+            width > static_cast<std::size_t>(INT_MAX) ||
+            height > static_cast<std::size_t>(INT_MAX))
+        {
+            return false;
+        }
+
+        r_width = static_cast<std::uint32_t>(width);
+        r_height = static_cast<std::uint32_t>(height);
         return true;
     }
 
@@ -306,6 +332,11 @@ namespace
         bool backend_seen = false;
         bool frames_seen = false;
         bool workers_seen = false;
+        bool resize_after_seen = false;
+        bool resize_to_seen = false;
+        std::size_t resize_after_frame = 0;
+        std::uint32_t resize_width = 0;
+        std::uint32_t resize_height = 0;
         for (int index = option_start; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
@@ -338,10 +369,26 @@ namespace
                 ++index;
                 workers_seen = true;
             }
+            else if (argument == "--resize-after" && !resize_after_seen &&
+                index + 1 < argc &&
+                parse_positive_count(argv[index + 1], resize_after_frame))
+            {
+                ++index;
+                resize_after_seen = true;
+            }
+            else if (argument == "--resize-to" && !resize_to_seen &&
+                index + 1 < argc &&
+                parse_window_dimensions(
+                    argv[index + 1], resize_width, resize_height))
+            {
+                ++index;
+                resize_to_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid render option; use --backend d3d12|vulkan "
-                    << "with optional --frames N and --workers N|auto.\n";
+                    << "with optional --frames N, --workers N|auto, and the paired "
+                    << "--resize-after N --resize-to WIDTHxHEIGHT options.\n";
                 return usage_error;
             }
         }
@@ -350,6 +397,25 @@ namespace
         {
             std::cerr << "Render requires an explicit --backend d3d12|vulkan.\n";
             return usage_error;
+        }
+
+        if (resize_after_seen != resize_to_seen)
+        {
+            std::cerr << "Resize probes require both --resize-after and --resize-to.\n";
+            return usage_error;
+        }
+        if (resize_after_seen)
+        {
+            if (resize_after_frame >= options.frame_count)
+            {
+                std::cerr << "--resize-after must be less than the requested --frames count.\n";
+                return usage_error;
+            }
+            options.resize_probe = Wesd::rendering::WindowResizeProbe{
+                resize_after_frame,
+                resize_width,
+                resize_height
+            };
         }
 
         std::optional<ImportedStaticScene> imported;
@@ -374,14 +440,20 @@ namespace
         const Wesd::rendering::RendererResult result = imported
             ? Wesd::rendering::run_scene_frames(*imported->scene, options)
             : Wesd::rendering::run_clear_frames(options);
-        if (!result.succeeded)
+        if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
-            std::cerr << "Render failed [" << backend_name(options.backend)
+            const bool unavailable =
+                result.status == Wesd::rendering::RendererStatus::EnvironmentUnavailable;
+            std::cerr << (unavailable ? "Render unavailable [" : "Render failed [")
+                << backend_name(options.backend)
                 << "]: " << result.diagnostic << '\n';
-            return 1;
+            return unavailable ? 77 : 1;
         }
         std::cout << "Backend: " << backend_name(options.backend) << '\n'
-            << "Frames rendered: " << result.frames_rendered << '\n';
+            << "Frames rendered: " << result.frames_rendered << '\n'
+            << "Indexed draws: " << result.indexed_draws << '\n';
+        if (options.resize_probe)
+            std::cout << "Resize observed: " << (result.resize_observed ? "yes" : "no") << '\n';
         if (imported)
             std::cout << "Asset: " << asset_path.string() << '\n';
         for (const std::string& warning : result.warnings)

@@ -237,16 +237,34 @@ void main(in PSInput Input, out PSOutput Output)
                     "Frame count and window dimensions must be positive and fit the window API.";
                 return result;
             }
+            if (p_options.resize_probe &&
+                (p_options.resize_probe->after_frame == 0 ||
+                 p_options.resize_probe->after_frame >= p_options.frame_count ||
+                 p_options.resize_probe->width == 0 || p_options.resize_probe->height == 0 ||
+                 p_options.resize_probe->width > static_cast<std::uint32_t>(INT_MAX) ||
+                 p_options.resize_probe->height > static_cast<std::uint32_t>(INT_MAX) ||
+                 (p_options.resize_probe->width == p_options.width &&
+                  p_options.resize_probe->height == p_options.height)))
+            {
+                result.diagnostic =
+                    "Resize probe requires a positive frame before the run ends and a distinct, "
+                    "valid window size.";
+                return result;
+            }
 
 #if !defined(_WIN32) && !defined(__linux__)
             (void)p_options;
             (void)p_scene;
+            result.status = RendererStatus::EnvironmentUnavailable;
             result.diagnostic = "The GLFW native-window adapter is not supported on this platform.";
             return result;
 #else
             GlfwLifetime glfw;
             if (!glfw.initialize(result.diagnostic))
+            {
+                result.status = RendererStatus::EnvironmentUnavailable;
                 return result;
+            }
 
             glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
             std::unique_ptr<GLFWwindow, WindowDeleter> window{glfwCreateWindow(
@@ -254,6 +272,7 @@ void main(in PSInput Input, out PSOutput Output)
                 nullptr, nullptr)};
             if (!window)
             {
+                result.status = RendererStatus::EnvironmentUnavailable;
                 const char* description = nullptr;
                 const int code = glfwGetError(&description);
                 result.diagnostic = "GLFW window creation failed";
@@ -267,6 +286,7 @@ void main(in PSInput Input, out PSOutput Output)
             Diligent::NativeWindow native_window{};
             if (!make_native_window(window.get(), native_window))
             {
+                result.status = RendererStatus::EnvironmentUnavailable;
                 result.diagnostic =
                     "Failed to get the native window handle for the selected platform.";
                 return result;
@@ -283,6 +303,7 @@ void main(in PSInput Input, out PSOutput Output)
                 auto* factory = Diligent::GetEngineFactoryD3D12();
                 if (factory == nullptr)
                 {
+                    result.status = RendererStatus::EnvironmentUnavailable;
                     result.diagnostic = "DiligentCore did not provide the D3D12 engine factory.";
                     return result;
                 }
@@ -290,6 +311,7 @@ void main(in PSInput Input, out PSOutput Output)
                 Diligent::EngineD3D12CreateInfo engine_info;
                 factory->CreateDeviceAndContextsD3D12(engine_info, &device, &context);
 #else
+                result.status = RendererStatus::EnvironmentUnavailable;
                 result.diagnostic = "The D3D12 backend is only available on Windows.";
                 return result;
 #endif
@@ -299,6 +321,7 @@ void main(in PSInput Input, out PSOutput Output)
                 auto* factory = Diligent::GetEngineFactoryVk();
                 if (factory == nullptr)
                 {
+                    result.status = RendererStatus::EnvironmentUnavailable;
                     result.diagnostic = "DiligentCore did not provide the Vulkan engine factory.";
                     return result;
                 }
@@ -309,6 +332,7 @@ void main(in PSInput Input, out PSOutput Output)
 
             if (!device || !context)
             {
+                result.status = RendererStatus::EnvironmentUnavailable;
                 result.diagnostic = std::string("DiligentCore failed to create the ") + backend +
                                     " device or immediate context.";
                 return result;
@@ -335,6 +359,7 @@ void main(in PSInput Input, out PSOutput Output)
 
             if (!swap_chain)
             {
+                result.status = RendererStatus::EnvironmentUnavailable;
                 result.diagnostic = std::string("DiligentCore failed to create the ") + backend +
                                     " window swap chain.";
                 return result;
@@ -361,14 +386,26 @@ void main(in PSInput Input, out PSOutput Output)
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
             bool was_minimized = false;
+            bool resize_requested = false;
+            int initial_framebuffer_width = 0;
+            int initial_framebuffer_height = 0;
             std::chrono::steady_clock::time_point minimize_deadline{};
-            while (result.frames_rendered < p_options.frame_count &&
+            std::chrono::steady_clock::time_point resize_deadline{};
+            while ((result.frames_rendered < p_options.frame_count ||
+                    (resize_requested && !result.resize_observed)) &&
                    glfwWindowShouldClose(window.get()) == GLFW_FALSE)
             {
                 glfwPollEvents();
                 int width = 0;
                 int height = 0;
                 glfwGetFramebufferSize(window.get(), &width, &height);
+                if (resize_requested && !result.resize_observed &&
+                    std::chrono::steady_clock::now() >= resize_deadline)
+                {
+                    context->Flush();
+                    result.diagnostic = "Timed out waiting for the requested window resize.";
+                    return result;
+                }
                 if (width <= 0 || height <= 0)
                 {
                     if (!was_minimized)
@@ -387,6 +424,11 @@ void main(in PSInput Input, out PSOutput Output)
                     continue;
                 }
                 was_minimized = false;
+                if (initial_framebuffer_width == 0)
+                {
+                    initial_framebuffer_width = width;
+                    initial_framebuffer_height = height;
+                }
 
                 const Diligent::SwapChainDesc& current_desc = swap_chain->GetDesc();
                 if (current_desc.Width != static_cast<Diligent::Uint32>(width) ||
@@ -394,6 +436,14 @@ void main(in PSInput Input, out PSOutput Output)
                 {
                     swap_chain->Resize(static_cast<Diligent::Uint32>(width),
                                        static_cast<Diligent::Uint32>(height));
+                }
+                if (resize_requested && !result.resize_observed &&
+                    (width != initial_framebuffer_width || height != initial_framebuffer_height))
+                {
+                    const Diligent::SwapChainDesc& resized_desc = swap_chain->GetDesc();
+                    result.resize_observed =
+                        resized_desc.Width == static_cast<Diligent::Uint32>(width) &&
+                        resized_desc.Height == static_cast<Diligent::Uint32>(height);
                 }
 
                 if (p_scene != nullptr && (prepared_width != static_cast<std::uint32_t>(width) ||
@@ -439,6 +489,13 @@ void main(in PSInput Input, out PSOutput Output)
                     prepared_height = static_cast<std::uint32_t>(height);
                 }
 
+                if (result.frames_rendered >= p_options.frame_count)
+                {
+                    if (!result.resize_observed)
+                        glfwWaitEventsTimeout(0.05);
+                    continue;
+                }
+
                 constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
                 Diligent::ITextureView* back_buffer = swap_chain->GetCurrentBackBufferRTV();
                 Diligent::ITextureView* depth_buffer =
@@ -465,9 +522,18 @@ void main(in PSInput Input, out PSOutput Output)
                     draw.IndexType = Diligent::VT_UINT32;
                     draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
                     context->DrawIndexed(draw);
+                    ++result.indexed_draws;
                 }
                 swap_chain->Present(1);
                 ++result.frames_rendered;
+                if (p_options.resize_probe && !resize_requested &&
+                    result.frames_rendered == p_options.resize_probe->after_frame)
+                {
+                    glfwSetWindowSize(window.get(), static_cast<int>(p_options.resize_probe->width),
+                                      static_cast<int>(p_options.resize_probe->height));
+                    resize_requested = true;
+                    resize_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                }
             }
 
             context->Flush();
@@ -477,7 +543,17 @@ void main(in PSInput Input, out PSOutput Output)
                     "The render window closed before the requested frame count was reached.";
                 return result;
             }
-            result.succeeded = true;
+            if (p_scene != nullptr && result.indexed_draws == 0)
+            {
+                result.diagnostic = "The imported scene completed without an indexed draw.";
+                return result;
+            }
+            if (p_options.resize_probe && !result.resize_observed)
+            {
+                result.diagnostic = "The requested framebuffer resize was not observed.";
+                return result;
+            }
+            result.status = RendererStatus::Succeeded;
             return result;
 #endif
         }
