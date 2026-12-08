@@ -2,14 +2,18 @@
 
 ## Status
 
-Implementation underway. The first Phase 5 slice has added opt-in,
-backend-labelled GPU tests, a deterministic resize probe, and explicit
-environment-unavailable reporting. D3D12 and Vulkan integration tests pass
-locally in Debug. The Release mesh-renderer build and pixel-level content
-verification remain open Phase 4 carry-over items. A serial Release build
-attempt exhausted disk space while compiling Diligent's Vulkan backend.
-The next slice validates prepared render data at the GPU handoff; headless
-and optional-renderer Debug CTest suites pass with that check.
+Implementation underway. The first Phase 5 slice added opt-in,
+backend-labelled GPU tests, a deterministic resize probe, explicit
+environment-unavailable reporting, and validation of prepared render data.
+D3D12 and Vulkan integration tests passed locally in Debug before the
+sandbox-client work. The interactive sandbox now uploads and samples glTF
+base-color textures and factors, supports sampler settings and alpha mask, and
+submits repeated primitive references as instanced indexed draws. Headless
+CTest passes 10/10, and changed renderer/client translation units compile with
+MSVC. The optional renderer has not been linked or GPU-tested for these
+features; a prior build exhausted disk space while linking
+`wednesday_core.lib`. The Release mesh-renderer build and pixel-level content
+verification remain open Phase 4 carry-over items.
 
 ## Goal
 
@@ -115,13 +119,17 @@ desirable but is not a gate if it requires fragile capture matching.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 
-Specify the renderer lifecycle and immutable frame data contract. Validate
-prepared scene payloads before GPU buffer creation. Keep GPU object creation,
-replacement, and release on the owner thread, using per-run resource
-lifetimes. Defer shared handles/caching until multiple independent frames
-actually reuse meshes or materials; add CPU tests for malformed frame data.
-The initial implementation validates indices, triangle topology, buffer-size
-limits, positions, and colors before upload. GPU resources stay scoped to the
+Add an optional interactive renderer sandbox client that imports a static
+scene through the worker-pool asset pipeline, presents it continuously, and
+supports orbit/zoom, resize, and clean close. Keep a bounded frame limit for
+automated GPU tests. Use the client to exercise the renderer lifecycle and
+immutable frame/resource contracts in real time. Validate prepared scene
+payloads before GPU buffer creation. Keep GPU object creation, replacement,
+and release on the owner thread, using per-run resource lifetimes. Defer
+shared handles/caching until multiple independent frames actually reuse
+meshes or materials; retain CPU tests for malformed frame data. The initial
+implementation validates indices, triangle topology, buffer-size limits,
+positions, and colors before upload. GPU resources stay scoped to the
 renderer run, are flushed before destruction, and are recreated only where
 resize changes aspect-dependent vertex data.
 
@@ -129,12 +137,24 @@ resize changes aspect-dependent vertex data.
 snapshot; resize and shutdown release or retain resources according to a
 documented lifetime rule.
 
+**Current status:** the sandbox client, interactive view controls, resize
+handling, and bounded GPU test registrations are implemented. CPU view tests
+pass in the headless suite. Full optional-renderer linking, GPU execution of
+the new dynamic-buffer path, and manual D3D12/Vulkan control checks remain
+unverified due to the build-space constraint.
+
 ### 2. Implement the initial material system
 
 Upload and sample base-color textures and support base-color factors. Add the
 metallic-roughness inputs needed for a basic physically based material, then
 support alpha modes deliberately rather than enabling blending globally.
 Document unsupported inputs and color-space conversion.
+
+**Current status:** base-color factors and sRGB textures are uploaded and
+sampled; glTF min/mag filtering and U/V wrap modes are retained; opaque and
+alpha-mask rendering are implemented. Alpha blend and metallic-roughness
+lighting remain unsupported and are reported. Importer and CPU preparation
+tests pass; actual GPU output still needs runtime verification.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -148,6 +168,11 @@ Benchmark representative scenes and record CPU submission time, draw count,
 instance count, and upload volume. Add static batching only if measurements
 show it is useful; do not assume one batching technique is optimal for every
 asset.
+
+**Current status:** repeated references to the same imported primitive are
+combined into one indexed instanced draw with per-instance transforms. This
+does not yet merge different meshes that share a material; GPU benchmarks and
+visual equivalence checks remain open.
 
 **Exit gate:** repeated instances of the same mesh/material use fewer draw
 submissions than per-object rendering, with identical scene output and
@@ -188,7 +213,8 @@ logic in scene traversal.
   batch formation, instance data, and light-list preparation.
 - Keep GPU tests separately labelled and capability-gated. Test device and
   swap-chain creation, bounded frames, imported fixtures, resize, and clean
-  shutdown; surface logs and clear skip reasons.
+  shutdown; include the sandbox client’s bounded startup path and surface
+  logs and clear skip reasons.
 - Provide CLI workflows to render a named fixture/asset with an explicit
   backend and bounded frame count, and to run repeatable rendering benchmarks.
   CLI failures must return non-zero and identify import, device, pipeline,

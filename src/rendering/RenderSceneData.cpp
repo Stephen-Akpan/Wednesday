@@ -12,27 +12,62 @@ namespace Wesd::rendering
 {
     namespace
     {
-        struct WorldVertex
-        {
-            math::Vector3 position;
-            std::array<float, 4> color;
-        };
-
         bool valid_color(const std::array<float, 4>& p_color)
         {
             return std::all_of(
                 p_color.begin(), p_color.end(), [](float p_value)
                 { return std::isfinite(p_value) && p_value >= 0.0f && p_value <= 1.0f; });
         }
+
+        bool valid_filter(assets::CpuTextureFilter p_filter)
+        {
+            return p_filter == assets::CpuTextureFilter::Nearest ||
+                   p_filter == assets::CpuTextureFilter::Linear;
+        }
+
+        bool valid_address_mode(assets::CpuTextureAddressMode p_mode)
+        {
+            return p_mode == assets::CpuTextureAddressMode::Repeat ||
+                   p_mode == assets::CpuTextureAddressMode::MirroredRepeat ||
+                   p_mode == assets::CpuTextureAddressMode::ClampToEdge;
+        }
+
+        bool valid_image(const assets::CpuImage& p_image)
+        {
+            if (p_image.width == 0 || p_image.height == 0 || p_image.channels == 0 ||
+                p_image.channels > 4)
+                return false;
+            const std::uint64_t pixel_count =
+                static_cast<std::uint64_t>(p_image.width) * p_image.height;
+            if (pixel_count > std::numeric_limits<std::uint64_t>::max() / p_image.channels)
+                return false;
+            const std::uint64_t byte_count = pixel_count * p_image.channels;
+            return byte_count <= std::numeric_limits<std::size_t>::max() &&
+                   p_image.pixels.size() == static_cast<std::size_t>(byte_count);
+        }
+
+        bool finite_tex_coord(const math::Vector2& p_tex_coord)
+        {
+            return std::isfinite(p_tex_coord.x) && std::isfinite(p_tex_coord.y);
+        }
     } // namespace
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
-                                                float p_aspect_ratio)
+                                                float p_aspect_ratio, const RenderView& p_view)
     {
         RenderScenePreparation result;
         if (!std::isfinite(p_aspect_ratio) || p_aspect_ratio <= 0.0f)
         {
             result.diagnostic = "Camera aspect ratio must be finite and positive.";
+            return result;
+        }
+        constexpr float max_pitch = 1.5533430343f;
+        if (!std::isfinite(p_view.yaw_radians) || !std::isfinite(p_view.pitch_radians) ||
+            !std::isfinite(p_view.orthographic_scale) ||
+            std::abs(p_view.pitch_radians) >= max_pitch || p_view.orthographic_scale <= 0.0f)
+        {
+            result.diagnostic =
+                "Camera view must have finite yaw, a supported pitch, and positive scale.";
             return result;
         }
 
@@ -45,7 +80,6 @@ namespace Wesd::rendering
                 result.diagnostic = "Scene node references an invalid parent index.";
                 return false;
             }
-
             if (transform_states[p_node_index] == 2)
                 return true;
             if (transform_states[p_node_index] == 1)
@@ -61,7 +95,6 @@ namespace Wesd::rendering
                 result.diagnostic = "Scene contains a non-finite node transform.";
                 return false;
             }
-
             if (node.parent_index == assets::CpuSceneNode::no_parent)
             {
                 global_transforms[p_node_index] = node.local_transform;
@@ -73,7 +106,6 @@ namespace Wesd::rendering
                 global_transforms[p_node_index] =
                     global_transforms[node.parent_index] * node.local_transform;
             }
-
             if (!global_transforms[p_node_index].is_finite())
             {
                 result.diagnostic = "Composed scene transform is non-finite.";
@@ -89,102 +121,31 @@ namespace Wesd::rendering
                 return result;
         }
 
-        std::vector<WorldVertex> world_vertices;
-        RenderSceneData draw_data;
-        bool has_instance = false;
-        const auto append_mesh = [&](std::size_t p_mesh_index, const math::Transform3D& p_transform)
+        std::vector<std::vector<math::Transform3D>> mesh_instances(p_scene.meshes.size());
+        const auto append_instance = [&](std::size_t p_mesh_index,
+                                         const math::Transform3D& p_transform)
         {
             if (p_mesh_index >= p_scene.meshes.size())
             {
                 result.diagnostic = "Scene node references an invalid mesh index.";
                 return false;
             }
-
             const assets::CpuMesh& mesh = p_scene.meshes[p_mesh_index];
-            if (mesh.indices.empty() || mesh.vertices.empty())
+            if (mesh.vertices.empty() || mesh.indices.empty())
                 return true;
             if (mesh.indices.size() % 3 != 0)
             {
                 result.diagnostic = "Static triangle mesh index count is not divisible by three.";
                 return false;
             }
-            const std::size_t max_draw_count = std::numeric_limits<std::uint32_t>::max();
-            if (mesh.vertices.size() > max_draw_count ||
-                world_vertices.size() > max_draw_count - mesh.vertices.size() ||
-                mesh.indices.size() > max_draw_count ||
-                draw_data.indices.size() > max_draw_count - mesh.indices.size())
+            if (std::any_of(mesh.indices.begin(), mesh.indices.end(),
+                            [&](std::uint32_t p_index)
+                            { return p_index >= mesh.vertices.size(); }))
             {
-                result.diagnostic =
-                    "Prepared scene exceeds the 32-bit vertex or index count limit.";
+                result.diagnostic = "Mesh index references a vertex outside its mesh.";
                 return false;
             }
-
-            std::array<float, 4> color{1.0f, 1.0f, 1.0f, 1.0f};
-            if (mesh.material_index)
-            {
-                if (*mesh.material_index >= p_scene.materials.size())
-                {
-                    result.diagnostic = "Mesh references an invalid material index.";
-                    return false;
-                }
-                const assets::CpuMaterial& material = p_scene.materials[*mesh.material_index];
-                color = material.base_color;
-                if (!valid_color(color))
-                {
-                    result.diagnostic =
-                        "Material base-color factor must contain finite values in [0, 1].";
-                    return false;
-                }
-
-                if (material.base_color_image || material.metallic != 1.0f ||
-                    material.roughness != 1.0f ||
-                    material.alpha_mode != assets::CpuMaterial::AlphaMode::Opaque)
-                {
-                    const std::string warning =
-                        "Rendering uses unlit baseColorFactor; base-color textures, "
-                        "metallic-roughness lighting, and alpha modes are not implemented.";
-                    if (std::find(draw_data.warnings.begin(), draw_data.warnings.end(), warning) ==
-                        draw_data.warnings.end())
-                    {
-                        draw_data.warnings.push_back(warning);
-                    }
-                }
-            }
-
-            const std::size_t base_vertex = world_vertices.size();
-            for (const assets::CpuVertex& vertex : mesh.vertices)
-            {
-                if (!vertex.position.is_finite())
-                {
-                    result.diagnostic = "Mesh contains a non-finite vertex position.";
-                    return false;
-                }
-                const math::Vector3 world_position = p_transform.xform(vertex.position);
-                if (!world_position.is_finite())
-                {
-                    result.diagnostic = "Transformed vertex position is non-finite.";
-                    return false;
-                }
-                world_vertices.push_back({world_position, color});
-            }
-
-            for (std::uint32_t index : mesh.indices)
-            {
-                if (index >= mesh.vertices.size())
-                {
-                    result.diagnostic = "Mesh index references a vertex outside its mesh.";
-                    return false;
-                }
-                const std::size_t combined_index = base_vertex + index;
-                if (combined_index >
-                    static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
-                {
-                    result.diagnostic = "Prepared scene exceeds the 32-bit index limit.";
-                    return false;
-                }
-                draw_data.indices.push_back(static_cast<std::uint32_t>(combined_index));
-            }
-            has_instance = true;
+            mesh_instances[p_mesh_index].push_back(p_transform);
             return true;
         };
 
@@ -195,7 +156,7 @@ namespace Wesd::rendering
                 const assets::CpuSceneNode& node = p_scene.nodes[node_index];
                 for (std::size_t mesh_index : node.meshes)
                 {
-                    if (!append_mesh(mesh_index, global_transforms[node_index]))
+                    if (!append_instance(mesh_index, global_transforms[node_index]))
                         return result;
                 }
             }
@@ -204,18 +165,15 @@ namespace Wesd::rendering
         {
             for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
             {
-                if (!append_mesh(mesh_index, math::Transform3D{}))
+                if (!append_instance(mesh_index, math::Transform3D{}))
                     return result;
             }
         }
 
-        if (!has_instance || world_vertices.empty() || draw_data.indices.empty())
-        {
-            result.diagnostic = "Scene contains no indexed triangle geometry to render.";
-            return result;
-        }
-
-        const math::Vector3 backward = math::Vector3(1.0f, 1.0f, 1.0f).normalized();
+        const float cos_pitch = std::cos(p_view.pitch_radians);
+        const math::Vector3 backward{cos_pitch * std::sin(p_view.yaw_radians),
+                                     std::sin(p_view.pitch_radians),
+                                     cos_pitch * std::cos(p_view.yaw_radians)};
         const math::Vector3 right = math::Vector3(0.0f, 1.0f, 0.0f).cross(backward).normalized();
         const math::Vector3 up = backward.cross(right).normalized();
         float min_x = std::numeric_limits<float>::max();
@@ -224,23 +182,129 @@ namespace Wesd::rendering
         float max_y = std::numeric_limits<float>::lowest();
         float min_z = std::numeric_limits<float>::max();
         float max_z = std::numeric_limits<float>::lowest();
-        for (const WorldVertex& vertex : world_vertices)
+        bool has_geometry = false;
+        RenderSceneData draw_data;
+
+        for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
         {
-            const math::Vector3& position = vertex.position;
-            const float camera_x = position.dot(right);
-            const float camera_y = position.dot(up);
-            const float camera_z = position.dot(backward);
-            if (!std::isfinite(camera_x) || !std::isfinite(camera_y) || !std::isfinite(camera_z))
+            const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
+            const auto& transforms = mesh_instances[mesh_index];
+            if (transforms.empty())
+                continue;
+
+            if (mesh.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
+                mesh.indices.size() > std::numeric_limits<std::uint32_t>::max() ||
+                transforms.size() > std::numeric_limits<std::uint32_t>::max() ||
+                draw_data.vertices.size() >
+                    std::numeric_limits<std::uint32_t>::max() - mesh.vertices.size() ||
+                draw_data.indices.size() >
+                    std::numeric_limits<std::uint32_t>::max() - mesh.indices.size() ||
+                draw_data.instances.size() >
+                    std::numeric_limits<std::uint32_t>::max() - transforms.size())
             {
-                result.diagnostic = "Scene camera projection overflowed for a transformed vertex.";
+                result.diagnostic =
+                    "Prepared scene exceeds the 32-bit vertex, index, or instance limit.";
                 return result;
             }
-            min_x = std::min(min_x, camera_x);
-            max_x = std::max(max_x, camera_x);
-            min_y = std::min(min_y, camera_y);
-            max_y = std::max(max_y, camera_y);
-            min_z = std::min(min_z, camera_z);
-            max_z = std::max(max_z, camera_z);
+
+            if (mesh.material_index && *mesh.material_index >= p_scene.materials.size())
+            {
+                result.diagnostic = "Mesh references an invalid material index.";
+                return result;
+            }
+            if (mesh.material_index)
+            {
+                const assets::CpuMaterial& material = p_scene.materials[*mesh.material_index];
+                if (!valid_color(material.base_color) ||
+                    !std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0.0f ||
+                    material.alpha_cutoff > 1.0f)
+                {
+                    result.diagnostic =
+                        "Material base color and alpha cutoff must be finite and in [0, 1].";
+                    return result;
+                }
+                if (!valid_filter(material.base_color_sampler.min_filter) ||
+                    !valid_filter(material.base_color_sampler.mag_filter) ||
+                    !valid_address_mode(material.base_color_sampler.wrap_s) ||
+                    !valid_address_mode(material.base_color_sampler.wrap_t))
+                {
+                    result.diagnostic = "Material base-color sampler contains an invalid mode.";
+                    return result;
+                }
+                if (material.base_color_image)
+                {
+                    if (*material.base_color_image >= p_scene.images.size())
+                    {
+                        result.diagnostic = "Material image index is outside the image array.";
+                        return result;
+                    }
+                    if (!valid_image(p_scene.images[*material.base_color_image]))
+                    {
+                        result.diagnostic = "Material base-color image data is invalid.";
+                        return result;
+                    }
+                }
+                if ((material.metallic != 1.0f || material.roughness != 1.0f) &&
+                    std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
+                              "Metallic-roughness lighting is not implemented; rendering "
+                              "uses unlit base color.") == draw_data.warnings.end())
+                {
+                    draw_data.warnings.push_back(
+                        "Metallic-roughness lighting is not implemented; rendering uses unlit "
+                        "base color.");
+                }
+                if (material.alpha_mode == assets::CpuMaterial::AlphaMode::Blend &&
+                    std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
+                              "Blended alpha materials are rendered opaque; sorting and blending "
+                              "are not implemented.") == draw_data.warnings.end())
+                {
+                    draw_data.warnings.push_back(
+                        "Blended alpha materials are rendered opaque; sorting and blending are not "
+                        "implemented.");
+                }
+            }
+
+            for (const math::Transform3D& transform : transforms)
+            {
+                for (const assets::CpuVertex& vertex : mesh.vertices)
+                {
+                    if (!vertex.position.is_finite() || !finite_tex_coord(vertex.tex_coord))
+                    {
+                        result.diagnostic =
+                            "Mesh contains a non-finite position or texture coordinate.";
+                        return result;
+                    }
+                    const math::Vector3 world_position = transform.xform(vertex.position);
+                    if (!world_position.is_finite())
+                    {
+                        result.diagnostic = "Transformed vertex position is non-finite.";
+                        return result;
+                    }
+                    const float camera_x = world_position.dot(right);
+                    const float camera_y = world_position.dot(up);
+                    const float camera_z = world_position.dot(backward);
+                    if (!std::isfinite(camera_x) || !std::isfinite(camera_y) ||
+                        !std::isfinite(camera_z))
+                    {
+                        result.diagnostic =
+                            "Scene camera projection overflowed for a transformed vertex.";
+                        return result;
+                    }
+                    min_x = std::min(min_x, camera_x);
+                    max_x = std::max(max_x, camera_x);
+                    min_y = std::min(min_y, camera_y);
+                    max_y = std::max(max_y, camera_y);
+                    min_z = std::min(min_z, camera_z);
+                    max_z = std::max(max_z, camera_z);
+                }
+            }
+            has_geometry = true;
+        }
+
+        if (!has_geometry)
+        {
+            result.diagnostic = "Scene contains no indexed triangle geometry to render.";
+            return result;
         }
 
         const float center_x = min_x * 0.5f + max_x * 0.5f;
@@ -249,7 +313,7 @@ namespace Wesd::rendering
         const float half_height = std::max(std::max(max_y * 0.5f - min_y * 0.5f,
                                                     (max_x * 0.5f - min_x * 0.5f) / p_aspect_ratio),
                                            math::epsilon) *
-                                  1.1f;
+                                  1.1f * p_view.orthographic_scale;
         const float half_depth = std::max(max_z * 0.5f - min_z * 0.5f, math::epsilon) * 1.1f;
         if (!std::isfinite(center_x) || !std::isfinite(center_y) || !std::isfinite(center_z) ||
             !std::isfinite(half_height) || !std::isfinite(half_depth))
@@ -258,26 +322,72 @@ namespace Wesd::rendering
             return result;
         }
 
-        draw_data.vertices.reserve(world_vertices.size());
-        for (const WorldVertex& vertex : world_vertices)
+        const auto project_world = [&](const math::Vector3& p_position)
         {
-            const math::Vector3& position = vertex.position;
-            const float camera_x = position.dot(right);
-            const float camera_y = position.dot(up);
-            const float camera_z = position.dot(backward);
-            const std::array<float, 3> clip_position{
+            const float camera_x = p_position.dot(right);
+            const float camera_y = p_position.dot(up);
+            const float camera_z = p_position.dot(backward);
+            return std::array<float, 3>{
                 (camera_x - center_x) / (half_height * p_aspect_ratio),
                 (camera_y - center_y) / half_height,
                 0.5f - (camera_z - center_z) / (2.0f * half_depth)};
-            if (!std::all_of(clip_position.begin(), clip_position.end(),
-                             [](float p_value) { return std::isfinite(p_value); }))
+        };
+
+        for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
+        {
+            const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
+            const auto& transforms = mesh_instances[mesh_index];
+            if (transforms.empty() || mesh.vertices.empty() || mesh.indices.empty())
+                continue;
+
+            RenderBatch batch;
+            batch.first_index = static_cast<std::uint32_t>(draw_data.indices.size());
+            batch.index_count = static_cast<std::uint32_t>(mesh.indices.size());
+            batch.base_vertex = static_cast<std::uint32_t>(draw_data.vertices.size());
+            batch.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
+            batch.first_instance = static_cast<std::uint32_t>(draw_data.instances.size());
+            batch.instance_count = static_cast<std::uint32_t>(transforms.size());
+            batch.material_index = mesh.material_index;
+
+            for (const assets::CpuVertex& vertex : mesh.vertices)
             {
-                result.diagnostic = "Scene camera produced a non-finite clip-space position.";
-                return result;
+                draw_data.vertices.push_back(
+                    {{vertex.position.x, vertex.position.y, vertex.position.z},
+                     {vertex.tex_coord.x, vertex.tex_coord.y}});
             }
-            draw_data.vertices.push_back({clip_position, vertex.color});
+            draw_data.indices.insert(draw_data.indices.end(), mesh.indices.begin(),
+                                     mesh.indices.end());
+
+            for (const math::Transform3D& transform : transforms)
+            {
+                const auto clip_origin = project_world(transform.xform({0.0f, 0.0f, 0.0f}));
+                const auto clip_x = project_world(transform.xform({1.0f, 0.0f, 0.0f}));
+                const auto clip_y = project_world(transform.xform({0.0f, 1.0f, 0.0f}));
+                const auto clip_z = project_world(transform.xform({0.0f, 0.0f, 1.0f}));
+                RenderInstance instance;
+                instance.clip_transform_x[0] = clip_x[0] - clip_origin[0];
+                instance.clip_transform_x[1] = clip_y[0] - clip_origin[0];
+                instance.clip_transform_x[2] = clip_z[0] - clip_origin[0];
+                instance.clip_transform_y[0] = clip_x[1] - clip_origin[1];
+                instance.clip_transform_y[1] = clip_y[1] - clip_origin[1];
+                instance.clip_transform_y[2] = clip_z[1] - clip_origin[1];
+                instance.clip_transform_z[0] = clip_x[2] - clip_origin[2];
+                instance.clip_transform_z[1] = clip_y[2] - clip_origin[2];
+                instance.clip_transform_z[2] = clip_z[2] - clip_origin[2];
+                instance.clip_transform_x[3] = clip_origin[0];
+                instance.clip_transform_y[3] = clip_origin[1];
+                instance.clip_transform_z[3] = clip_origin[2];
+                draw_data.instances.push_back(instance);
+            }
+            draw_data.batches.push_back(batch);
         }
 
+        const RenderSceneValidation validation = validate_render_scene_data(draw_data);
+        if (!validation.succeeded())
+        {
+            result.diagnostic = validation.diagnostic;
+            return result;
+        }
         result.data = std::move(draw_data);
         return result;
     }
@@ -285,9 +395,18 @@ namespace Wesd::rendering
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data)
     {
         RenderSceneValidation result;
-        if (p_data.vertices.empty() || p_data.indices.empty())
+        if (p_data.vertices.empty() || p_data.indices.empty() || p_data.instances.empty() ||
+            p_data.batches.empty())
         {
-            result.diagnostic = "Render scene data must contain indexed geometry.";
+            result.diagnostic =
+                "Render scene data must contain indexed geometry, instances, and batches.";
+            return result;
+        }
+        if (p_data.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
+            p_data.indices.size() > std::numeric_limits<std::uint32_t>::max() ||
+            p_data.instances.size() > std::numeric_limits<std::uint32_t>::max())
+        {
+            result.diagnostic = "Render scene data exceeds the 32-bit draw count limit.";
             return result;
         }
         if (p_data.indices.size() % 3 != 0)
@@ -295,16 +414,12 @@ namespace Wesd::rendering
             result.diagnostic = "Render scene index count must describe complete triangles.";
             return result;
         }
-
-        const std::size_t max_draw_count = std::numeric_limits<std::uint32_t>::max();
-        if (p_data.vertices.size() > max_draw_count || p_data.indices.size() > max_draw_count)
-        {
-            result.diagnostic = "Render scene data exceeds the 32-bit draw count limit.";
-            return result;
-        }
         if (p_data.vertices.size() >
                 std::numeric_limits<std::size_t>::max() / sizeof(RenderVertex) ||
-            p_data.indices.size() > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
+            p_data.indices.size() >
+                std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t) ||
+            p_data.instances.size() >
+                std::numeric_limits<std::size_t>::max() / sizeof(RenderInstance))
         {
             result.diagnostic = "Render scene buffer size exceeds the platform size limit.";
             return result;
@@ -312,25 +427,54 @@ namespace Wesd::rendering
 
         for (const RenderVertex& vertex : p_data.vertices)
         {
-            if (!std::all_of(vertex.clip_position.begin(), vertex.clip_position.end(),
+            if (!std::all_of(vertex.position.begin(), vertex.position.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(vertex.tex_coord.begin(), vertex.tex_coord.end(),
                              [](float value) { return std::isfinite(value); }))
             {
-                result.diagnostic = "Render scene contains a non-finite clip-space position.";
+                result.diagnostic =
+                    "Render scene contains a non-finite position or texture coordinate.";
                 return result;
             }
-            if (!valid_color(vertex.color))
+        }
+        for (const RenderInstance& instance : p_data.instances)
+        {
+            if (!std::all_of(instance.clip_transform_x.begin(), instance.clip_transform_x.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.clip_transform_y.begin(), instance.clip_transform_y.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.clip_transform_z.begin(), instance.clip_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }))
             {
-                result.diagnostic =
-                    "Render scene vertex color must contain finite values in [0, 1].";
+                result.diagnostic = "Render scene contains a non-finite instance transform.";
                 return result;
             }
         }
 
-        for (std::uint32_t index : p_data.indices)
+        for (const RenderBatch& batch : p_data.batches)
         {
-            if (index >= p_data.vertices.size())
+            if (batch.index_count == 0 || batch.index_count % 3 != 0 ||
+                batch.vertex_count == 0 || batch.instance_count == 0)
             {
-                result.diagnostic = "Render scene index references a missing vertex.";
+                result.diagnostic = "Render scene batch has an empty or incomplete draw range.";
+                return result;
+            }
+            if (batch.first_index > p_data.indices.size() ||
+                batch.index_count > p_data.indices.size() - batch.first_index ||
+                batch.base_vertex > p_data.vertices.size() ||
+                batch.vertex_count > p_data.vertices.size() - batch.base_vertex ||
+                batch.first_instance > p_data.instances.size() ||
+                batch.instance_count > p_data.instances.size() - batch.first_instance)
+            {
+                result.diagnostic = "Render scene batch range is outside its backing buffer.";
+                return result;
+            }
+            const auto index_begin = p_data.indices.begin() + batch.first_index;
+            const auto index_end = index_begin + batch.index_count;
+            if (std::any_of(index_begin, index_end, [&](std::uint32_t index)
+                            { return index >= batch.vertex_count; }))
+            {
+                result.diagnostic = "Render scene batch index references a missing vertex.";
                 return result;
             }
         }

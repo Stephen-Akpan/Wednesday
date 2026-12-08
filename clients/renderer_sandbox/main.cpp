@@ -1,0 +1,245 @@
+#include "wednesday/assets/AssetPipeline.hpp"
+#include "wednesday/assets/GltfStaticSceneImporter.hpp"
+#include "wednesday/core/EngineContext.hpp"
+#include "wednesday/rendering/Renderer.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace
+{
+    constexpr int usage_error = 2;
+
+    struct ClientOptions
+    {
+        std::filesystem::path asset_path;
+        Wesd::rendering::InteractiveSceneOptions renderer;
+        std::size_t worker_count = 1;
+    };
+
+    std::size_t automatic_worker_count()
+    {
+        const unsigned int reported_count = std::thread::hardware_concurrency();
+        return std::min<std::size_t>(reported_count == 0 ? 1 : reported_count, 8);
+    }
+
+    bool parse_positive_count(std::string_view p_value, std::size_t& r_count)
+    {
+        std::size_t parsed = 0;
+        const char* const begin = p_value.data();
+        const char* const end = begin + p_value.size();
+        const auto conversion = std::from_chars(begin, end, parsed);
+        if (conversion.ec != std::errc{} || conversion.ptr != end || parsed == 0)
+            return false;
+        r_count = parsed;
+        return true;
+    }
+
+    bool parse_client_options(int argc, char** argv, ClientOptions& r_options)
+    {
+        int option_start = 1;
+        if (argc > 1 && std::string_view(argv[1]).substr(0, 2) != "--")
+        {
+            r_options.asset_path = argv[1];
+            option_start = 2;
+        }
+        if (r_options.asset_path.empty())
+        {
+            std::cerr << "Expected a .gltf or .glb asset path.\n";
+            return false;
+        }
+
+        r_options.worker_count = automatic_worker_count();
+        bool backend_seen = false;
+        bool workers_seen = false;
+        bool frames_seen = false;
+        for (int index = option_start; index < argc; ++index)
+        {
+            const std::string_view argument(argv[index]);
+            if (argument == "--backend" && !backend_seen && index + 1 < argc)
+            {
+                const std::string_view backend(argv[++index]);
+                if (backend == "d3d12")
+                    r_options.renderer.backend = Wesd::rendering::RendererBackend::D3D12;
+                else if (backend == "vulkan")
+                    r_options.renderer.backend = Wesd::rendering::RendererBackend::Vulkan;
+                else
+                {
+                    std::cerr << "Unsupported backend; choose d3d12 or vulkan.\n";
+                    return false;
+                }
+                backend_seen = true;
+            }
+            else if (argument == "--workers" && !workers_seen && index + 1 < argc)
+            {
+                const std::string_view workers(argv[++index]);
+                if (workers == "auto")
+                    r_options.worker_count = automatic_worker_count();
+                else if (!parse_positive_count(workers, r_options.worker_count))
+                {
+                    std::cerr << "Worker count must be a positive number or 'auto'.\n";
+                    return false;
+                }
+                workers_seen = true;
+            }
+            else if (argument == "--frames" && !frames_seen && index + 1 < argc)
+            {
+                std::size_t frame_limit = 0;
+                if (!parse_positive_count(argv[++index], frame_limit))
+                {
+                    std::cerr << "Frame limit must be a positive number.\n";
+                    return false;
+                }
+                r_options.renderer.frame_limit = frame_limit;
+                frames_seen = true;
+            }
+            else
+            {
+                std::cerr << "Invalid or repeated client option.\n";
+                return false;
+            }
+        }
+
+        if (!backend_seen)
+        {
+            std::cerr << "Specify a renderer backend with --backend d3d12|vulkan.\n";
+            return false;
+        }
+        return true;
+    }
+
+    struct ImportedScene
+    {
+        std::shared_ptr<const Wesd::assets::CpuStaticScene> scene;
+        std::optional<Wesd::assets::AssetError> error;
+    };
+
+    ImportedScene import_scene(const std::filesystem::path& p_path, std::size_t p_worker_count)
+    {
+        Wesd::EngineContext engine({p_worker_count, 8}, std::cerr);
+        auto importer = std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
+        Wesd::assets::AssetPipeline pipeline(engine.workers(), importer, 1);
+        auto handle = pipeline.request_static_scene(p_path);
+        ImportedScene result;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+
+        for (;;)
+        {
+            pipeline.pump_completions();
+            const Wesd::assets::AssetState state = handle.state();
+            if (state == Wesd::assets::AssetState::Ready)
+            {
+                result.scene = handle.get();
+                if (!result.scene)
+                {
+                    result.error = Wesd::assets::AssetError{
+                        Wesd::assets::AssetErrorCode::InvalidAsset, p_path, "publication",
+                        "asset pipeline reported Ready without publishing a scene"};
+                }
+                break;
+            }
+            if (state == Wesd::assets::AssetState::Failed ||
+                state == Wesd::assets::AssetState::Cancelled)
+            {
+                result.error = handle.error();
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                handle.cancel();
+                result.error =
+                    Wesd::assets::AssetError{Wesd::assets::AssetErrorCode::ImportFailed, p_path,
+                                             "worker", "timed out waiting for asset workers"};
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        pipeline.shutdown();
+        engine.shutdown();
+        return result;
+    }
+
+    void print_usage()
+    {
+        std::cerr << "Usage: wednesday_renderer_sandbox <asset.gltf|asset.glb> "
+                  << "--backend d3d12|vulkan [--workers N|auto] [--frames N]\n"
+                  << "Without --frames, the window stays open until Escape or close.\n"
+                  << "Arrow keys orbit; -/= zoom.\n";
+    }
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && std::string_view(argv[1]) == "--help")
+    {
+        print_usage();
+        return 0;
+    }
+
+    ClientOptions options;
+    if (!parse_client_options(argc, argv, options))
+    {
+        print_usage();
+        return usage_error;
+    }
+
+    try
+    {
+        ImportedScene imported = import_scene(options.asset_path, options.worker_count);
+        if (!imported.scene)
+        {
+            if (imported.error)
+            {
+                std::cerr << "Scene import failed [" << static_cast<int>(imported.error->code)
+                          << "] " << imported.error->source_path.string() << " ("
+                          << imported.error->stage << "): " << imported.error->message << '\n';
+            }
+            else
+            {
+                std::cerr << "Scene import failed without an error diagnostic.\n";
+            }
+            return 1;
+        }
+
+        std::cout << "Loading " << options.asset_path.string() << " on the "
+                  << (options.renderer.backend == Wesd::rendering::RendererBackend::D3D12
+                          ? "D3D12"
+                          : "Vulkan")
+                  << " backend.\n";
+        if (options.renderer.frame_limit)
+            std::cout << "Frame limit: " << *options.renderer.frame_limit << '\n';
+        else
+            std::cout << "Controls: arrow keys orbit, -/= zoom, Escape closes.\n";
+        const Wesd::rendering::RendererResult result =
+            Wesd::rendering::run_interactive_scene(*imported.scene, options.renderer);
+        if (result.status != Wesd::rendering::RendererStatus::Succeeded)
+        {
+            const bool unavailable =
+                result.status == Wesd::rendering::RendererStatus::EnvironmentUnavailable;
+            std::cerr << (unavailable ? "Renderer unavailable: " : "Renderer failed: ")
+                      << result.diagnostic << '\n';
+            return unavailable ? 77 : 1;
+        }
+
+        std::cout << "Frames rendered: " << result.frames_rendered << '\n'
+                  << "Indexed draws: " << result.indexed_draws << '\n'
+                  << "Instances submitted: " << result.instances_submitted << '\n';
+        for (const std::string& warning : result.warnings)
+            std::cout << "Warning: " << warning << '\n';
+        return 0;
+    }
+    catch (const std::exception& exception)
+    {
+        std::cerr << "Renderer sandbox failed: " << exception.what() << '\n';
+        return 1;
+    }
+}

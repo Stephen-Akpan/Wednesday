@@ -82,6 +82,15 @@ namespace Wesd::tests
                 scene->materials[0].base_color_image == 0 &&
                 scene->materials[0].alpha_mode == assets::CpuMaterial::AlphaMode::Opaque,
                 "glTF base color material or texture reference was not imported");
+            require(scene->materials[0].base_color_sampler.min_filter ==
+                        assets::CpuTextureFilter::Nearest &&
+                    scene->materials[0].base_color_sampler.mag_filter ==
+                        assets::CpuTextureFilter::Nearest &&
+                    scene->materials[0].base_color_sampler.wrap_s ==
+                        assets::CpuTextureAddressMode::ClampToEdge &&
+                    scene->materials[0].base_color_sampler.wrap_t ==
+                        assets::CpuTextureAddressMode::MirroredRepeat,
+                    "glTF base color sampler options were not imported");
             require(scene->images.size() == 1 &&
                 scene->images[0].width == 1 &&
                 scene->images[0].height == 1 &&

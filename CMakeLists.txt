@@ -146,17 +146,29 @@ if(WEDNESDAY_BUILD_RENDERER)
 endif()
 set_target_properties(wednesday PROPERTIES CXX_EXTENSIONS OFF)
 
+if(WEDNESDAY_BUILD_RENDERER)
+    add_executable(wednesday_renderer_sandbox clients/renderer_sandbox/main.cpp)
+    target_link_libraries(wednesday_renderer_sandbox PRIVATE
+        wednesday_core
+        wednesday_math
+        wednesday_renderer)
+    target_compile_features(wednesday_renderer_sandbox PRIVATE cxx_std_20)
+    set_target_properties(wednesday_renderer_sandbox PROPERTIES CXX_EXTENSIONS OFF)
+endif()
+
 if(MSVC)
     target_compile_options(wednesday_core PRIVATE /W4 /permissive-)
     target_compile_options(wednesday PRIVATE /W4 /permissive-)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
+        target_compile_options(wednesday_renderer_sandbox PRIVATE /W4 /permissive-)
     endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(wednesday PRIVATE -Wall -Wextra -Wpedantic)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(wednesday_renderer_sandbox PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -207,6 +219,19 @@ if(BUILD_TESTING)
                 wednesday-render-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;${backend}"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-sandbox-${backend}-integration
+                COMMAND wednesday_renderer_sandbox
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.gltf"
+                    --backend ${backend}
+                    --workers 1
+                    --frames 30)
+            set_tests_properties(
+                wednesday-sandbox-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;${backend}"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()

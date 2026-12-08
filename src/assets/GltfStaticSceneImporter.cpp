@@ -894,6 +894,63 @@ namespace Wesd::assets
             return mesh;
         }
 
+        CpuTextureFilter import_filter(int p_filter, bool p_minification, const AssetKey& p_key)
+        {
+            if (p_filter == -1)
+                return CpuTextureFilter::Linear;
+            if (p_filter == TINYGLTF_TEXTURE_FILTER_NEAREST ||
+                p_filter == TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_NEAREST ||
+                p_filter == TINYGLTF_TEXTURE_FILTER_NEAREST_MIPMAP_LINEAR)
+            {
+                if (!p_minification &&
+                    p_filter != TINYGLTF_TEXTURE_FILTER_NEAREST)
+                {
+                    throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
+                                       "texture magnification filter uses an invalid mipmap mode");
+                }
+                return CpuTextureFilter::Nearest;
+            }
+            if (p_filter == TINYGLTF_TEXTURE_FILTER_LINEAR ||
+                p_filter == TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_NEAREST ||
+                p_filter == TINYGLTF_TEXTURE_FILTER_LINEAR_MIPMAP_LINEAR)
+            {
+                if (!p_minification && p_filter != TINYGLTF_TEXTURE_FILTER_LINEAR)
+                {
+                    throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
+                                       "texture magnification filter uses an invalid mipmap mode");
+                }
+                return CpuTextureFilter::Linear;
+            }
+            throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
+                               "texture filter value is invalid");
+        }
+
+        CpuTextureAddressMode import_address_mode(int p_mode, const AssetKey& p_key)
+        {
+            switch (p_mode)
+            {
+            case TINYGLTF_TEXTURE_WRAP_REPEAT:
+                return CpuTextureAddressMode::Repeat;
+            case TINYGLTF_TEXTURE_WRAP_MIRRORED_REPEAT:
+                return CpuTextureAddressMode::MirroredRepeat;
+            case TINYGLTF_TEXTURE_WRAP_CLAMP_TO_EDGE:
+                return CpuTextureAddressMode::ClampToEdge;
+            default:
+                throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
+                                   "texture address mode is invalid");
+            }
+        }
+
+        CpuTextureSampler import_sampler(const tinygltf::Sampler& p_source, const AssetKey& p_key)
+        {
+            CpuTextureSampler sampler;
+            sampler.min_filter = import_filter(p_source.minFilter, true, p_key);
+            sampler.mag_filter = import_filter(p_source.magFilter, false, p_key);
+            sampler.wrap_s = import_address_mode(p_source.wrapS, p_key);
+            sampler.wrap_t = import_address_mode(p_source.wrapT, p_key);
+            return sampler;
+        }
+
         CpuMaterial import_material(
             const tinygltf::Model& p_model,
             const tinygltf::Material& p_source,
@@ -954,8 +1011,9 @@ namespace Wesd::assets
                         AssetErrorCode::MalformedAsset, p_key, "materials",
                         "material references a texture outside the texture array");
                 }
-                const int image_index =
-                    p_model.textures[static_cast<std::size_t>(texture_index)].source;
+                const tinygltf::Texture& texture =
+                    p_model.textures[static_cast<std::size_t>(texture_index)];
+                const int image_index = texture.source;
                 if (image_index < 0 ||
                     static_cast<std::size_t>(image_index) >= p_model.images.size())
                 {
@@ -964,6 +1022,22 @@ namespace Wesd::assets
                         "base-color texture does not resolve to a core glTF image");
                 }
                 material.base_color_image = static_cast<std::size_t>(image_index);
+                if (texture.sampler >= 0)
+                {
+                    if (static_cast<std::size_t>(texture.sampler) >= p_model.samplers.size())
+                    {
+                        throw import_error(
+                            AssetErrorCode::MalformedAsset, p_key, "materials",
+                            "base-color texture references a sampler outside the sampler array");
+                    }
+                    material.base_color_sampler = import_sampler(
+                        p_model.samplers[static_cast<std::size_t>(texture.sampler)], p_key);
+                }
+                else if (texture.sampler != -1)
+                {
+                    throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
+                                       "base-color texture has an invalid sampler index");
+                }
             }
             if (p_source.pbrMetallicRoughness.metallicRoughnessTexture.index >= 0 ||
                 p_source.normalTexture.index >= 0 ||
@@ -980,7 +1054,7 @@ namespace Wesd::assets
 
     std::string GltfStaticSceneImporter::identifier() const
     {
-        return "tinygltf-2.8.10-static-v1";
+        return "tinygltf-2.8.10-static-v2";
     }
 
     CpuStaticScene GltfStaticSceneImporter::import(

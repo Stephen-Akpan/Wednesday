@@ -451,7 +451,8 @@ namespace
         }
         std::cout << "Backend: " << backend_name(options.backend) << '\n'
             << "Frames rendered: " << result.frames_rendered << '\n'
-            << "Indexed draws: " << result.indexed_draws << '\n';
+            << "Indexed draws: " << result.indexed_draws << '\n'
+            << "Instances submitted: " << result.instances_submitted << '\n';
         if (options.resize_probe)
             std::cout << "Resize observed: " << (result.resize_observed ? "yes" : "no") << '\n';
         if (imported)

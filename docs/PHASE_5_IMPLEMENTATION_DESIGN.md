@@ -92,3 +92,118 @@ data only.
 - Retry the optional-renderer Release build when disk capacity permits. The
   previous serial attempt exhausted the C: drive while compiling Diligent's
   Vulkan backend.
+
+## Realtime renderer sandbox client
+
+### Public API and dependencies
+
+- Add an optional `wednesday_renderer_sandbox` client target, built only with
+  `WEDNESDAY_BUILD_RENDERER=ON`. It loads a glTF/GLB scene through the existing
+  worker-pool asset pipeline, then runs the renderer until the window closes.
+- Add an engine-owned interactive-scene options type with backend, window
+  size, and an optional frame limit. A null frame limit means interactive
+  mode; a finite limit provides bounded GPU-test startup coverage.
+- Add a small engine-owned orthographic view description (yaw, pitch, and
+  scale) to CPU scene preparation. Keep GLFW polling and Diligent dynamic
+  buffer mapping private to the renderer implementation.
+- Provide keyboard orbit/zoom and Escape-to-close controls in the sandbox.
+  This is a renderer development client, not a general input subsystem or
+  game framework.
+
+### Ownership, threading, and lifetime
+
+- The client owns the imported `shared_ptr<const CpuStaticScene>` for the
+  entire renderer call. The asset pipeline and worker pool shut down after
+  publication and before the window/device loop begins.
+- GLFW, view input, scene re-preparation, dynamic vertex-buffer updates,
+  Diligent calls, and presentation remain on the renderer owner thread.
+- The per-run pipeline and index buffer are immutable; the vertex buffer is
+  dynamic and updated only when camera input or framebuffer size changes.
+  Flush before destruction and retain the existing device-resource release
+  ordering.
+- Keep the client out of the default headless target and test suite.
+
+### Serialization impact
+
+No scene or project format changes. Backend, initial window size, frame limit,
+and view controls are transient client settings.
+
+### Verification
+
+- Add CPU tests proving view changes affect prepared vertices and invalid
+  view values fail explicitly.
+- Build the optional sandbox target and run backend-labelled, frame-bounded
+  sandbox startup tests alongside the existing renderer integration tests.
+- Keep the default headless CTest suite independent of the renderer and
+  windowing system. Manually launch without a frame limit, exercise the
+  controls, resize, and close the window on each available backend.
+
+### Verification result
+
+- The headless MinGW Debug build and CTest suite passed 10/10, including the
+  render-view preparation tests.
+- MSVC compile-only checks passed for the renderer, sandbox client, and CPU
+  render-data test translation units.
+- CMake registers the existing D3D12/Vulkan render tests and the bounded
+  sandbox tests. They were not run for this slice: the full optional Debug
+  build previously failed while linking `wednesday_core.lib` because the
+  drive ran out of space. The new dynamic-buffer path and interactive
+  controls therefore still need GPU/runtime verification.
+
+## Base-color materials, textures, and repeated-mesh instancing
+
+### Public API and dependencies
+
+- Preserve the CPU-only asset boundary. Extend imported base-color material
+  data with the glTF sampler's min/mag filters and U/V address modes. Keep
+  decoded image bytes in `CpuStaticScene`; no Diligent or GLFW types enter
+  `wednesday_core`.
+- Extend prepared render data to retain local positions and UV0, unique mesh
+  index ranges, per-material references, and per-instance clip transforms.
+  Repeated references to the same primitive become one instanced draw batch.
+- The renderer uploads base-color images as RGBA8 sRGB textures, applies the
+  base-color factor, and supports opaque and alpha-mask materials. Metallic /
+  roughness lighting and blended transparency remain explicit unsupported
+  features with diagnostics rather than implied PBR support.
+- Record indexed draw and submitted-instance counts so the sandbox can expose
+  whether repeated references reduce draw submissions.
+
+### Ownership, threading, and lifetime
+
+- Asset workers continue to decode images and produce immutable CPU scenes.
+  Texture conversion/upload, sampler and binding creation, buffer updates,
+  draws, and destruction remain on the renderer owner thread.
+- GPU textures are shared by image index for one renderer invocation;
+  material bindings own references to their texture view, sampler, and
+  immutable factor buffer. No cross-run cache or GPU handle is introduced.
+- Mesh/index data and instance transforms are uploaded to renderer-owned
+  buffers. Interactive view/resize changes update only the instance buffer.
+  Flush the context before releasing per-run resources and keep their lifetime
+  inside the device/swap-chain scope.
+
+### Serialization impact
+
+No scene or project serialization changes. Materials, decoded images,
+samplers, batches, and instance transforms are transient imported/render
+data.
+
+### Verification
+
+- Add CPU tests for sampler import/defaults, UV preservation, material/image
+  references, alpha-mask data, malformed batch ranges, and two nodes sharing
+  one mesh producing one batch with two instances.
+- Keep headless asset/render-data tests independent of graphics dependencies.
+- Reuse the embedded-texture glTF fixture in bounded D3D12/Vulkan sandbox
+  tests. Run those GPU tests and manually verify textured output when the
+  optional renderer can be linked; compile-only checks are not GPU validation.
+
+### Verification result
+
+- The MSVC Debug headless build completed and all 10 CTest tests passed,
+  including the embedded-texture sampler import and repeated-mesh render-data
+  tests.
+- MSVC compile-only checks passed for the renderer, sandbox client, importer,
+  render-data preparation, and their focused tests.
+- The optional renderer was configured successfully, but not linked or run.
+  Texture sampling, alpha masking, and Diligent instancing still require
+  bounded GPU verification on D3D12 and Vulkan.

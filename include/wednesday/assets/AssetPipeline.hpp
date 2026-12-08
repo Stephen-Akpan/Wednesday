@@ -81,6 +81,27 @@ namespace Wesd::assets
         std::optional<std::size_t> material_index;
     };
 
+    enum class CpuTextureFilter
+    {
+        Nearest,
+        Linear
+    };
+
+    enum class CpuTextureAddressMode
+    {
+        Repeat,
+        MirroredRepeat,
+        ClampToEdge
+    };
+
+    struct CpuTextureSampler
+    {
+        CpuTextureFilter min_filter = CpuTextureFilter::Linear;
+        CpuTextureFilter mag_filter = CpuTextureFilter::Linear;
+        CpuTextureAddressMode wrap_s = CpuTextureAddressMode::Repeat;
+        CpuTextureAddressMode wrap_t = CpuTextureAddressMode::Repeat;
+    };
+
     struct CpuMaterial
     {
         enum class AlphaMode
@@ -98,6 +119,7 @@ namespace Wesd::assets
         AlphaMode alpha_mode = AlphaMode::Opaque;
         float alpha_cutoff = 0.5f;
         bool double_sided = false;
+        CpuTextureSampler base_color_sampler;
     };
 
     struct CpuImage

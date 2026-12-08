@@ -1,4 +1,7 @@
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define GLFW_EXPOSE_NATIVE_WIN32
 #elif defined(__linux__)
 #define GLFW_EXPOSE_NATIVE_X11
@@ -16,9 +19,13 @@
 #include "Graphics/GraphicsEngine/interface/Buffer.h"
 #include "Graphics/GraphicsEngine/interface/DeviceContext.h"
 #include "Graphics/GraphicsEngine/interface/PipelineState.h"
+#include "Graphics/GraphicsEngine/interface/Sampler.h"
 #include "Graphics/GraphicsEngine/interface/RenderDevice.h"
 #include "Graphics/GraphicsEngine/interface/Shader.h"
+#include "Graphics/GraphicsEngine/interface/ShaderResourceBinding.h"
+#include "Graphics/GraphicsEngine/interface/Texture.h"
 #include "Graphics/GraphicsEngine/interface/SwapChain.h"
+#include "Graphics/GraphicsTools/interface/MapHelper.hpp"
 #include "Platforms/interface/NativeWindow.h"
 
 #if defined(_WIN32)
@@ -29,10 +36,15 @@
 #include "Graphics/GraphicsEngineVulkan/interface/EngineFactoryVk.h"
 #endif
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <climits>
+#include <cmath>
+#include <cstdint>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -110,26 +122,32 @@ namespace Wesd::rendering
 struct VSInput
 {
     float3 Position : ATTRIB0;
-    float4 Color : ATTRIB1;
+    float2 TexCoord : ATTRIB1;
+    float4 TransformX : ATTRIB2;
+    float4 TransformY : ATTRIB3;
+    float4 TransformZ : ATTRIB4;
 };
 
 struct PSInput
 {
     float4 Position : SV_POSITION;
-    float4 Color : COLOR;
+    float2 TexCoord : TEX_COORD;
 };
 
 void main(in VSInput Input, out PSInput Output)
 {
-    Output.Position = float4(Input.Position, 1.0);
-    Output.Color = Input.Color;
+    float4 Position = float4(Input.Position, 1.0);
+    Output.Position = float4(dot(Position, Input.TransformX),
+                             dot(Position, Input.TransformY),
+                             dot(Position, Input.TransformZ), 1.0);
+    Output.TexCoord = Input.TexCoord;
 }
 )";
             constexpr char pixel_source[] = R"(
 struct PSInput
 {
     float4 Position : SV_POSITION;
-    float4 Color : COLOR;
+    float2 TexCoord : TEX_COORD;
 };
 
 struct PSOutput
@@ -137,16 +155,30 @@ struct PSOutput
     float4 Color : SV_TARGET;
 };
 
+Texture2D BaseColorTexture;
+SamplerState BaseColorSampler;
+
+cbuffer MaterialConstants
+{
+    float4 BaseColorFactor;
+    float AlphaCutoff;
+    uint AlphaMode;
+    float2 MaterialPadding;
+};
+
 void main(in PSInput Input, out PSOutput Output)
 {
-    Output.Color = Input.Color;
+    float4 Color = BaseColorTexture.Sample(BaseColorSampler, Input.TexCoord) * BaseColorFactor;
+    if (AlphaMode == 1 && Color.a < AlphaCutoff)
+        discard;
+    Output.Color = Color;
 }
 )";
 
             Diligent::RefCntAutoPtr<Diligent::IShader> vertex_shader;
             Diligent::ShaderCreateInfo shader_info;
             shader_info.SourceLanguage = Diligent::SHADER_SOURCE_LANGUAGE_HLSL;
-            shader_info.Desc.UseCombinedTextureSamplers = true;
+            shader_info.Desc.UseCombinedTextureSamplers = false;
             shader_info.EntryPoint = "main";
             shader_info.Source = vertex_source;
             shader_info.Desc.Name = "Wednesday static-scene vertex shader";
@@ -169,8 +201,17 @@ void main(in PSInput Input, out PSOutput Output)
                 return false;
             }
 
-            Diligent::LayoutElement layout[] = {{0, 0, 3, Diligent::VT_FLOAT32, Diligent::False},
-                                                {1, 0, 4, Diligent::VT_FLOAT32, Diligent::False}};
+            Diligent::LayoutElement layout[] = {
+                {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False},
+                {1, 0, 2, Diligent::VT_FLOAT32, Diligent::False},
+                {2, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
+                {3, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
+                {4, 1, 4, Diligent::VT_FLOAT32, Diligent::False}};
+            for (std::size_t index = 2; index < std::size(layout); ++index)
+            {
+                layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
+                layout[index].InstanceDataStepRate = 1;
+            }
             Diligent::GraphicsPipelineStateCreateInfo pipeline_info;
             pipeline_info.PSODesc.Name = "Wednesday static-scene pipeline";
             pipeline_info.GraphicsPipeline.NumRenderTargets = 1;
@@ -188,7 +229,7 @@ void main(in PSInput Input, out PSOutput Output)
             pipeline_info.pVS = vertex_shader;
             pipeline_info.pPS = pixel_shader;
             pipeline_info.PSODesc.ResourceLayout.DefaultVariableType =
-                Diligent::SHADER_RESOURCE_VARIABLE_TYPE_STATIC;
+                Diligent::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
             p_device->CreateGraphicsPipelineState(pipeline_info, &r_pipeline);
             if (!r_pipeline)
             {
@@ -219,8 +260,348 @@ void main(in PSInput Input, out PSOutput Output)
             return true;
         }
 
+        struct alignas(16) MaterialConstants
+        {
+            std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
+            float alpha_cutoff = 0.5f;
+            std::uint32_t alpha_mode = 0;
+            std::array<float, 2> padding{};
+        };
+        static_assert(sizeof(MaterialConstants) == 32);
+
+        struct MaterialGpuResources
+        {
+            Diligent::RefCntAutoPtr<Diligent::IBuffer> constants;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> sampler;
+            Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> binding;
+        };
+
+        struct SceneGpuResources
+        {
+            Diligent::RefCntAutoPtr<Diligent::ITexture> white_texture;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> images;
+            std::vector<MaterialGpuResources> materials;
+            MaterialGpuResources default_material;
+        };
+
+        bool create_srgb_texture(Diligent::IRenderDevice* p_device,
+                                 const assets::CpuImage& p_image, const char* p_name,
+                                 Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
+                                 std::string& r_diagnostic)
+        {
+            const std::uint64_t pixel_count =
+                static_cast<std::uint64_t>(p_image.width) * p_image.height;
+            if (p_image.width == 0 || p_image.height == 0 || p_image.channels == 0 ||
+                p_image.channels > 4 ||
+                pixel_count > std::numeric_limits<std::uint64_t>::max() / p_image.channels ||
+                pixel_count > std::numeric_limits<std::size_t>::max() / 4 ||
+                p_image.pixels.size() != pixel_count * p_image.channels)
+            {
+                r_diagnostic = std::string("Invalid CPU image data for texture '") + p_name + "'.";
+                return false;
+            }
+
+            std::vector<std::uint8_t> rgba_pixels;
+            const std::uint8_t* pixels = p_image.pixels.data();
+            if (p_image.channels != 4)
+            {
+                rgba_pixels.resize(static_cast<std::size_t>(pixel_count) * 4);
+                for (std::size_t pixel = 0; pixel < pixel_count; ++pixel)
+                {
+                    const std::size_t source = pixel * p_image.channels;
+                    const std::size_t destination = pixel * 4;
+                    if (p_image.channels <= 2)
+                    {
+                        rgba_pixels[destination] = p_image.pixels[source];
+                        rgba_pixels[destination + 1] = p_image.pixels[source];
+                        rgba_pixels[destination + 2] = p_image.pixels[source];
+                        rgba_pixels[destination + 3] =
+                            p_image.channels == 2 ? p_image.pixels[source + 1] : 255;
+                    }
+                    else
+                    {
+                        rgba_pixels[destination] = p_image.pixels[source];
+                        rgba_pixels[destination + 1] = p_image.pixels[source + 1];
+                        rgba_pixels[destination + 2] = p_image.pixels[source + 2];
+                        rgba_pixels[destination + 3] = 255;
+                    }
+                }
+                pixels = rgba_pixels.data();
+            }
+
+            Diligent::TextureDesc description;
+            description.Name = p_name;
+            description.Type = Diligent::RESOURCE_DIM_TEX_2D;
+            description.Width = p_image.width;
+            description.Height = p_image.height;
+            description.MipLevels = 1;
+            description.Format = Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB;
+            description.BindFlags = Diligent::BIND_SHADER_RESOURCE;
+            description.Usage = Diligent::USAGE_IMMUTABLE;
+            Diligent::TextureSubResData subresource{
+                pixels, static_cast<Diligent::Uint64>(p_image.width) * 4};
+            Diligent::TextureData initial_data{&subresource, 1};
+            p_device->CreateTexture(description, &initial_data, &r_texture);
+            if (!r_texture)
+            {
+                r_diagnostic = std::string("DiligentCore failed to upload texture '") + p_name +
+                               "'.";
+                return false;
+            }
+            return true;
+        }
+
+        bool configure_sampler(const assets::CpuTextureSampler& p_source,
+                              Diligent::SamplerDesc& r_description)
+        {
+            switch (p_source.min_filter)
+            {
+            case assets::CpuTextureFilter::Nearest:
+                r_description.MinFilter = Diligent::FILTER_TYPE_POINT;
+                break;
+            case assets::CpuTextureFilter::Linear:
+                r_description.MinFilter = Diligent::FILTER_TYPE_LINEAR;
+                break;
+            default:
+                return false;
+            }
+            switch (p_source.mag_filter)
+            {
+            case assets::CpuTextureFilter::Nearest:
+                r_description.MagFilter = Diligent::FILTER_TYPE_POINT;
+                break;
+            case assets::CpuTextureFilter::Linear:
+                r_description.MagFilter = Diligent::FILTER_TYPE_LINEAR;
+                break;
+            default:
+                return false;
+            }
+            const auto address_mode = [](assets::CpuTextureAddressMode p_mode,
+                                         Diligent::TEXTURE_ADDRESS_MODE& r_mode)
+            {
+                switch (p_mode)
+                {
+                case assets::CpuTextureAddressMode::Repeat:
+                    r_mode = Diligent::TEXTURE_ADDRESS_WRAP;
+                    return true;
+                case assets::CpuTextureAddressMode::MirroredRepeat:
+                    r_mode = Diligent::TEXTURE_ADDRESS_MIRROR;
+                    return true;
+                case assets::CpuTextureAddressMode::ClampToEdge:
+                    r_mode = Diligent::TEXTURE_ADDRESS_CLAMP;
+                    return true;
+                default:
+                    return false;
+                }
+            };
+            return address_mode(p_source.wrap_s, r_description.AddressU) &&
+                   address_mode(p_source.wrap_t, r_description.AddressV);
+        }
+
+        bool create_material_gpu_resources(
+            Diligent::IRenderDevice* p_device, Diligent::IPipelineState* p_pipeline,
+            Diligent::ITextureView* p_texture_view,
+            const assets::CpuTextureSampler& p_sampler_description,
+            const assets::CpuMaterial* p_material, MaterialGpuResources& r_resources,
+            std::string& r_diagnostic)
+        {
+            Diligent::SamplerDesc sampler_description;
+            if (!configure_sampler(p_sampler_description, sampler_description))
+            {
+                r_diagnostic = "Material has an invalid base-color sampler.";
+                return false;
+            }
+            p_device->CreateSampler(sampler_description, &r_resources.sampler);
+            if (!r_resources.sampler)
+            {
+                r_diagnostic = "DiligentCore failed to create a material sampler.";
+                return false;
+            }
+
+            MaterialConstants constants;
+            if (p_material != nullptr)
+            {
+                constants.base_color = p_material->base_color;
+                constants.alpha_cutoff = p_material->alpha_cutoff;
+                switch (p_material->alpha_mode)
+                {
+                case assets::CpuMaterial::AlphaMode::Opaque:
+                    constants.alpha_mode = 0;
+                    break;
+                case assets::CpuMaterial::AlphaMode::Mask:
+                    constants.alpha_mode = 1;
+                    break;
+                case assets::CpuMaterial::AlphaMode::Blend:
+                    constants.alpha_mode = 2;
+                    break;
+                }
+            }
+            if (!create_immutable_buffer(p_device, "Wednesday material constants",
+                                         Diligent::BIND_UNIFORM_BUFFER, &constants,
+                                         sizeof(constants), r_resources.constants, r_diagnostic))
+            {
+                return false;
+            }
+
+            p_pipeline->CreateShaderResourceBinding(&r_resources.binding, true);
+            if (!r_resources.binding)
+            {
+                r_diagnostic = "DiligentCore failed to create material shader bindings.";
+                return false;
+            }
+            auto* texture_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "BaseColorTexture");
+            auto* sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "BaseColorSampler");
+            auto* constants_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "MaterialConstants");
+            if (texture_variable == nullptr || sampler_variable == nullptr ||
+                constants_variable == nullptr || p_texture_view == nullptr)
+            {
+                r_diagnostic = "Material shader resources do not match the scene pipeline layout.";
+                return false;
+            }
+            texture_variable->Set(p_texture_view);
+            sampler_variable->Set(r_resources.sampler);
+            constants_variable->Set(r_resources.constants);
+            return true;
+        }
+
+        bool create_scene_gpu_resources(Diligent::IRenderDevice* p_device,
+                                        Diligent::IPipelineState* p_pipeline,
+                                        const assets::CpuStaticScene& p_scene,
+                                        const RenderSceneData& p_render_data,
+                                        SceneGpuResources& r_resources,
+                                        std::string& r_diagnostic)
+        {
+            r_resources.images.resize(p_scene.images.size());
+            r_resources.materials.resize(p_scene.materials.size());
+            std::vector<bool> used_materials(p_scene.materials.size(), false);
+            std::vector<bool> used_images(p_scene.images.size(), false);
+            for (const RenderBatch& batch : p_render_data.batches)
+            {
+                if (!batch.material_index)
+                    continue;
+                if (*batch.material_index >= p_scene.materials.size())
+                {
+                    r_diagnostic = "Render batch references an invalid material.";
+                    return false;
+                }
+                used_materials[*batch.material_index] = true;
+                const auto image_index = p_scene.materials[*batch.material_index].base_color_image;
+                if (image_index)
+                {
+                    if (*image_index >= p_scene.images.size())
+                    {
+                        r_diagnostic = "Material references an invalid base-color image.";
+                        return false;
+                    }
+                    used_images[*image_index] = true;
+                }
+            }
+
+            const std::array<std::uint8_t, 4> white_pixel{255, 255, 255, 255};
+            assets::CpuImage white_image;
+            white_image.width = 1;
+            white_image.height = 1;
+            white_image.channels = 4;
+            white_image.pixels.assign(white_pixel.begin(), white_pixel.end());
+            if (!create_srgb_texture(p_device, white_image, "Wednesday white texture",
+                                     r_resources.white_texture, r_diagnostic))
+            {
+                return false;
+            }
+            for (std::size_t image_index = 0; image_index < p_scene.images.size(); ++image_index)
+            {
+                if (used_images[image_index] &&
+                    !create_srgb_texture(p_device, p_scene.images[image_index],
+                                         p_scene.images[image_index].name.empty()
+                                             ? "Wednesday scene texture"
+                                             : p_scene.images[image_index].name.c_str(),
+                                         r_resources.images[image_index], r_diagnostic))
+                {
+                    return false;
+                }
+            }
+
+            for (std::size_t material_index = 0; material_index < p_scene.materials.size();
+                 ++material_index)
+            {
+                if (!used_materials[material_index])
+                    continue;
+                const assets::CpuMaterial& material = p_scene.materials[material_index];
+                Diligent::ITextureView* texture_view =
+                    r_resources.white_texture->GetDefaultView(
+                        Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                if (material.base_color_image)
+                {
+                    texture_view = r_resources.images[*material.base_color_image]
+                                       ->GetDefaultView(
+                                           Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                }
+                if (!create_material_gpu_resources(
+                        p_device, p_pipeline, texture_view, material.base_color_sampler, &material,
+                        r_resources.materials[material_index], r_diagnostic))
+                {
+                    return false;
+                }
+            }
+
+            const assets::CpuTextureSampler default_sampler;
+            return create_material_gpu_resources(
+                p_device, p_pipeline,
+                r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
+                default_sampler, nullptr, r_resources.default_material, r_diagnostic);
+        }
+
+        bool create_dynamic_instance_buffer(
+            Diligent::IRenderDevice* p_device, std::size_t p_byte_count,
+            Diligent::RefCntAutoPtr<Diligent::IBuffer>& r_buffer, std::string& r_diagnostic)
+        {
+            if (p_byte_count == 0)
+            {
+                r_diagnostic = "Cannot create an empty dynamic instance buffer.";
+                return false;
+            }
+
+            Diligent::BufferDesc description;
+            description.Name = "Wednesday scene instance buffer";
+            description.Size = static_cast<Diligent::Uint64>(p_byte_count);
+            description.BindFlags = Diligent::BIND_VERTEX_BUFFER;
+            description.Usage = Diligent::USAGE_DYNAMIC;
+            description.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
+            p_device->CreateBuffer(description, nullptr, &r_buffer);
+            if (!r_buffer)
+            {
+                r_diagnostic = "DiligentCore failed to create the scene instance buffer.";
+                return false;
+            }
+            return true;
+        }
+
+        bool update_dynamic_instance_buffer(Diligent::IDeviceContext* p_context,
+                                            Diligent::IBuffer* p_buffer,
+                                            const std::vector<RenderInstance>& p_instances,
+                                            std::string& r_diagnostic)
+        {
+            Diligent::MapHelper<RenderInstance> mapped{p_context, p_buffer, Diligent::MAP_WRITE,
+                                                       Diligent::MAP_FLAG_DISCARD};
+            RenderInstance* destination = mapped;
+            if (destination == nullptr)
+            {
+                r_diagnostic = "DiligentCore failed to map the scene instance buffer.";
+                return false;
+            }
+            std::copy(p_instances.begin(), p_instances.end(), destination);
+            return true;
+        }
+
         RendererResult run_frames(const ClearFrameOptions& p_options,
-                                  const assets::CpuStaticScene* p_scene)
+                                  const assets::CpuStaticScene* p_scene, bool p_interactive = false,
+                                  bool p_frame_limited = false)
         {
             RendererResult result;
             if (p_options.backend != RendererBackend::D3D12 &&
@@ -267,9 +648,11 @@ void main(in PSInput Input, out PSOutput Output)
             }
 
             glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-            std::unique_ptr<GLFWwindow, WindowDeleter> window{glfwCreateWindow(
-                static_cast<int>(p_options.width), static_cast<int>(p_options.height), "Wednesday",
-                nullptr, nullptr)};
+            const char* window_title =
+                p_interactive ? "Wednesday Renderer Sandbox" : "Wednesday";
+            std::unique_ptr<GLFWwindow, WindowDeleter> window{
+                glfwCreateWindow(static_cast<int>(p_options.width),
+                                 static_cast<int>(p_options.height), window_title, nullptr, nullptr)};
             if (!window)
             {
                 result.status = RendererStatus::EnvironmentUnavailable;
@@ -382,20 +765,73 @@ void main(in PSInput Input, out PSOutput Output)
 
             Diligent::RefCntAutoPtr<Diligent::IBuffer> vertex_buffer;
             Diligent::RefCntAutoPtr<Diligent::IBuffer> index_buffer;
-            std::size_t scene_index_count = 0;
+            Diligent::RefCntAutoPtr<Diligent::IBuffer> instance_buffer;
+            SceneGpuResources scene_gpu_resources;
+            std::vector<RenderBatch> scene_batches;
+            bool material_resources_ready = false;
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
+            bool scene_data_dirty = true;
+            RenderView view;
             bool was_minimized = false;
             bool resize_requested = false;
             int initial_framebuffer_width = 0;
             int initial_framebuffer_height = 0;
             std::chrono::steady_clock::time_point minimize_deadline{};
             std::chrono::steady_clock::time_point resize_deadline{};
-            while ((result.frames_rendered < p_options.frame_count ||
+            auto previous_frame_time = std::chrono::steady_clock::now();
+            while (((p_interactive && !p_frame_limited) ||
+                    result.frames_rendered < p_options.frame_count ||
                     (resize_requested && !result.resize_observed)) &&
                    glfwWindowShouldClose(window.get()) == GLFW_FALSE)
             {
                 glfwPollEvents();
+                if (p_interactive)
+                {
+                    if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS)
+                    {
+                        glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+                        break;
+                    }
+
+                    const auto now = std::chrono::steady_clock::now();
+                    const float elapsed = std::min(
+                        std::chrono::duration<float>(now - previous_frame_time).count(), 0.1f);
+                    previous_frame_time = now;
+                    const float yaw_direction =
+                        (glfwGetKey(window.get(), GLFW_KEY_RIGHT) == GLFW_PRESS ? 1.0f : 0.0f) -
+                        (glfwGetKey(window.get(), GLFW_KEY_LEFT) == GLFW_PRESS ? 1.0f : 0.0f);
+                    const float pitch_direction =
+                        (glfwGetKey(window.get(), GLFW_KEY_UP) == GLFW_PRESS ? 1.0f : 0.0f) -
+                        (glfwGetKey(window.get(), GLFW_KEY_DOWN) == GLFW_PRESS ? 1.0f : 0.0f);
+                    const float zoom_direction =
+                        (glfwGetKey(window.get(), GLFW_KEY_MINUS) == GLFW_PRESS ||
+                                 glfwGetKey(window.get(), GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS
+                             ? 1.0f
+                             : 0.0f) -
+                        (glfwGetKey(window.get(), GLFW_KEY_EQUAL) == GLFW_PRESS ||
+                                 glfwGetKey(window.get(), GLFW_KEY_KP_ADD) == GLFW_PRESS
+                             ? 1.0f
+                             : 0.0f);
+                    if (yaw_direction != 0.0f || pitch_direction != 0.0f || zoom_direction != 0.0f)
+                    {
+                        constexpr float camera_speed = 1.2f;
+                        constexpr float max_pitch = 1.4f;
+                        constexpr float min_scale = 0.1f;
+                        constexpr float max_scale = 10.0f;
+                        constexpr float full_turn = 6.2831853072f;
+                        view.yaw_radians = std::remainder(
+                            view.yaw_radians + yaw_direction * camera_speed * elapsed, full_turn);
+                        view.pitch_radians = std::clamp(
+                            view.pitch_radians + pitch_direction * camera_speed * elapsed,
+                            -max_pitch, max_pitch);
+                        view.orthographic_scale =
+                            std::clamp(view.orthographic_scale *
+                                           std::exp(zoom_direction * camera_speed * elapsed),
+                                       min_scale, max_scale);
+                        scene_data_dirty = true;
+                    }
+                }
                 int width = 0;
                 int height = 0;
                 glfwGetFramebufferSize(window.get(), &width, &height);
@@ -446,11 +882,12 @@ void main(in PSInput Input, out PSOutput Output)
                         resized_desc.Height == static_cast<Diligent::Uint32>(height);
                 }
 
-                if (p_scene != nullptr && (prepared_width != static_cast<std::uint32_t>(width) ||
-                                           prepared_height != static_cast<std::uint32_t>(height)))
+                if (p_scene != nullptr &&
+                    (scene_data_dirty || prepared_width != static_cast<std::uint32_t>(width) ||
+                     prepared_height != static_cast<std::uint32_t>(height)))
                 {
                     const RenderScenePreparation prepared = prepare_static_scene(
-                        *p_scene, static_cast<float>(width) / static_cast<float>(height));
+                        *p_scene, static_cast<float>(width) / static_cast<float>(height), view);
                     if (!prepared.succeeded())
                     {
                         context->Flush();
@@ -467,35 +904,68 @@ void main(in PSInput Input, out PSOutput Output)
                         return result;
                     }
 
-                    Diligent::RefCntAutoPtr<Diligent::IBuffer> updated_vertex_buffer;
-                    if (!create_immutable_buffer(
-                            device, "Wednesday scene vertex buffer", Diligent::BIND_VERTEX_BUFFER,
-                            prepared.data->vertices.data(),
-                            prepared.data->vertices.size() * sizeof(RenderVertex),
-                            updated_vertex_buffer, result.diagnostic))
-                    {
-                        context->Flush();
-                        return result;
-                    }
                     if (!index_buffer)
                     {
-                        Diligent::RefCntAutoPtr<Diligent::IBuffer> updated_index_buffer;
                         if (!create_immutable_buffer(
-                                device, "Wednesday scene index buffer", Diligent::BIND_INDEX_BUFFER,
-                                prepared.data->indices.data(),
-                                prepared.data->indices.size() * sizeof(std::uint32_t),
-                                updated_index_buffer, result.diagnostic))
+                                device, "Wednesday scene vertex buffer",
+                                Diligent::BIND_VERTEX_BUFFER, prepared.data->vertices.data(),
+                                prepared.data->vertices.size() * sizeof(RenderVertex),
+                                vertex_buffer, result.diagnostic))
                         {
                             context->Flush();
                             return result;
                         }
-                        index_buffer = std::move(updated_index_buffer);
-                        scene_index_count = prepared.data->indices.size();
+                        if (!create_immutable_buffer(
+                                device, "Wednesday scene index buffer", Diligent::BIND_INDEX_BUFFER,
+                                prepared.data->indices.data(),
+                                prepared.data->indices.size() * sizeof(std::uint32_t),
+                                index_buffer, result.diagnostic))
+                        {
+                            context->Flush();
+                            return result;
+                        }
+                        if (!create_dynamic_instance_buffer(
+                                device, prepared.data->instances.size() * sizeof(RenderInstance),
+                                instance_buffer, result.diagnostic))
+                        {
+                            context->Flush();
+                            return result;
+                        }
+                        if (!create_scene_gpu_resources(device, scene_pipeline, *p_scene,
+                                                        *prepared.data, scene_gpu_resources,
+                                                        result.diagnostic))
+                        {
+                            context->Flush();
+                            return result;
+                        }
+                        scene_batches = prepared.data->batches;
+                        material_resources_ready = true;
                     }
-                    vertex_buffer = std::move(updated_vertex_buffer);
+                    else if (prepared.data->batches.size() != scene_batches.size() ||
+                             prepared.data->vertices.size() * sizeof(RenderVertex) >
+                                 vertex_buffer->GetDesc().Size ||
+                             prepared.data->indices.size() * sizeof(std::uint32_t) >
+                                 index_buffer->GetDesc().Size ||
+                             prepared.data->instances.size() * sizeof(RenderInstance) >
+                                 instance_buffer->GetDesc().Size)
+                    {
+                        context->Flush();
+                        result.diagnostic =
+                            "Scene preparation changed immutable geometry or batch sizes during "
+                            "the renderer run.";
+                        return result;
+                    }
+                    if (!material_resources_ready ||
+                        !update_dynamic_instance_buffer(
+                            context, instance_buffer, prepared.data->instances, result.diagnostic))
+                    {
+                        context->Flush();
+                        return result;
+                    }
                     result.warnings = prepared.data->warnings;
                     prepared_width = static_cast<std::uint32_t>(width);
                     prepared_height = static_cast<std::uint32_t>(height);
+                    scene_data_dirty = false;
                 }
 
                 if (result.frames_rendered >= p_options.frame_count)
@@ -518,20 +988,34 @@ void main(in PSInput Input, out PSOutput Output)
                     context->ClearDepthStencil(depth_buffer, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
                                                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
                     context->SetViewports(1, nullptr, 0, 0);
-                    Diligent::IBuffer* vertex_buffers[] = {vertex_buffer};
-                    constexpr Diligent::Uint64 vertex_offset = 0;
-                    context->SetVertexBuffers(0, 1, vertex_buffers, &vertex_offset,
+                    Diligent::IBuffer* vertex_buffers[] = {vertex_buffer, instance_buffer};
+                    constexpr Diligent::Uint64 vertex_offsets[] = {0, 0};
+                    context->SetVertexBuffers(0, 2, vertex_buffers, vertex_offsets,
                                               Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
                                               Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
                     context->SetIndexBuffer(index_buffer, 0,
                                             Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
                     context->SetPipelineState(scene_pipeline);
-                    Diligent::DrawIndexedAttribs draw;
-                    draw.NumIndices = static_cast<Diligent::Uint32>(scene_index_count);
-                    draw.IndexType = Diligent::VT_UINT32;
-                    draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
-                    context->DrawIndexed(draw);
-                    ++result.indexed_draws;
+                    for (const RenderBatch& batch : scene_batches)
+                    {
+                        const MaterialGpuResources& material =
+                            batch.material_index
+                                ? scene_gpu_resources.materials[*batch.material_index]
+                                : scene_gpu_resources.default_material;
+                        context->CommitShaderResources(
+                            material.binding, Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                        Diligent::DrawIndexedAttribs draw;
+                        draw.NumIndices = batch.index_count;
+                        draw.IndexType = Diligent::VT_UINT32;
+                        draw.NumInstances = batch.instance_count;
+                        draw.FirstIndexLocation = batch.first_index;
+                        draw.BaseVertex = batch.base_vertex;
+                        draw.FirstInstanceLocation = batch.first_instance;
+                        draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
+                        context->DrawIndexed(draw);
+                        ++result.indexed_draws;
+                        result.instances_submitted += batch.instance_count;
+                    }
                 }
                 swap_chain->Present(1);
                 ++result.frames_rendered;
@@ -546,10 +1030,16 @@ void main(in PSInput Input, out PSOutput Output)
             }
 
             context->Flush();
-            if (result.frames_rendered != p_options.frame_count)
+            if ((!p_interactive || p_frame_limited) &&
+                result.frames_rendered != p_options.frame_count)
             {
                 result.diagnostic =
                     "The render window closed before the requested frame count was reached.";
+                return result;
+            }
+            if (p_interactive && !p_frame_limited && result.frames_rendered == 0)
+            {
+                result.diagnostic = "The interactive window closed before the first frame.";
                 return result;
             }
             if (p_scene != nullptr && result.indexed_draws == 0)
@@ -577,5 +1067,23 @@ void main(in PSInput Input, out PSOutput Output)
                                     const ClearFrameOptions& p_options)
     {
         return run_frames(p_options, &p_scene);
+    }
+
+    RendererResult run_interactive_scene(const assets::CpuStaticScene& p_scene,
+                                         const InteractiveSceneOptions& p_options)
+    {
+        if (p_options.frame_limit && *p_options.frame_limit == 0)
+        {
+            RendererResult result;
+            result.diagnostic = "Interactive frame limit must be positive.";
+            return result;
+        }
+
+        ClearFrameOptions frame_options;
+        frame_options.backend = p_options.backend;
+        frame_options.frame_count = p_options.frame_limit.value_or(1);
+        frame_options.width = p_options.width;
+        frame_options.height = p_options.height;
+        return run_frames(frame_options, &p_scene, true, p_options.frame_limit.has_value());
     }
 } // namespace Wesd::rendering

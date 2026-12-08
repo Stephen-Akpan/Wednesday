@@ -194,6 +194,20 @@ namespace Wesd::assets
                 {
                     return "material image index is outside the image array";
                 }
+                const CpuTextureSampler& sampler = material.base_color_sampler;
+                if ((sampler.min_filter != CpuTextureFilter::Nearest &&
+                     sampler.min_filter != CpuTextureFilter::Linear) ||
+                    (sampler.mag_filter != CpuTextureFilter::Nearest &&
+                     sampler.mag_filter != CpuTextureFilter::Linear) ||
+                    (sampler.wrap_s != CpuTextureAddressMode::Repeat &&
+                     sampler.wrap_s != CpuTextureAddressMode::MirroredRepeat &&
+                     sampler.wrap_s != CpuTextureAddressMode::ClampToEdge) ||
+                    (sampler.wrap_t != CpuTextureAddressMode::Repeat &&
+                     sampler.wrap_t != CpuTextureAddressMode::MirroredRepeat &&
+                     sampler.wrap_t != CpuTextureAddressMode::ClampToEdge))
+                {
+                    return "material base-color sampler contains an invalid mode";
+                }
             }
             return std::nullopt;
         }

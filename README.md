@@ -91,6 +91,28 @@ ctest --test-dir build-render -C Debug -L graphics --output-on-failure
 
 An unavailable display/backend is reported as a CTest skip (exit code 77);
 renderer, asset, or resize failures remain test failures.
+
+The optional `wednesday_renderer_sandbox` client exercises a continuously
+running scene instead of a fixed-frame smoke:
+
+```powershell
+cmake --build build-render --config Debug --target wednesday_renderer_sandbox
+.\build-render\Debug\wednesday_renderer_sandbox.exe `
+  .\tests\fixtures\static_triangle.gltf --backend d3d12 --workers auto
+```
+
+Use the arrow keys to orbit, `-`/`=` to zoom, and Escape or the window close
+button to exit. Add `--frames 30` for a bounded startup run; the labelled GPU
+CTest suite exercises that client path for each configured backend.
+The sandbox is an early Phase 5 workload, not completion of the renderer
+roadmap. It now samples glTF base-color factors and sRGB textures, uses
+imported sampler filtering/address modes, supports alpha masking, and submits
+repeated references to one primitive as an instanced draw. Alpha blending,
+metallic-roughness lighting, merging distinct meshes by material,
+lighting/shadows, and need-driven render-graph evaluation remain future work.
+The optional renderer's full build and GPU run are pending; headless tests and
+compile-only checks pass, but the prior optional Debug build exhausted disk
+space while linking `wednesday_core.lib`.
 The versioned JSON serializers use `nlohmann/json` 3.11.3, fetched and
 SHA-256-pinned by CMake. New project and scene files use `.wproj.json` and
 `.wscene.json`; legacy `.wproj` and `.scene.json` files are not implicitly

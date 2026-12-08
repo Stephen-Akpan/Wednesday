@@ -16,9 +16,9 @@ namespace Wesd::tests
         {
             assets::CpuStaticScene scene;
             assets::CpuMesh mesh;
-            mesh.vertices = {{{0.0f, 0.0f, 0.0f}, {}, {}},
-                             {{1.0f, 0.0f, 0.0f}, {}, {}},
-                             {{0.0f, 1.0f, 0.0f}, {}, {}}};
+            mesh.vertices = {{{0.0f, 0.0f, 0.0f}, {}, {0.0f, 0.0f}},
+                             {{1.0f, 0.0f, 0.0f}, {}, {1.0f, 0.0f}},
+                             {{0.0f, 1.0f, 0.0f}, {}, {0.0f, 1.0f}}};
             mesh.indices = {0, 1, 2};
             mesh.material_index = 0;
             scene.meshes.push_back(mesh);
@@ -41,28 +41,42 @@ namespace Wesd::tests
                 rendering::prepare_static_scene(scene, 16.0f / 9.0f);
             require(prepared.succeeded(), prepared.diagnostic);
             const rendering::RenderSceneData& data = *prepared.data;
-            require(data.vertices.size() == 6 && data.indices.size() == 6,
-                    "shared mesh instances were not flattened into indexed geometry");
+            require(data.vertices.size() == 3 && data.indices.size() == 3 &&
+                        data.batches.size() == 1 && data.instances.size() == 2,
+                    "shared mesh instances were not represented as one instanced batch");
             require(rendering::validate_render_scene_data(data).succeeded(),
                     "prepared render data failed its GPU submission validation");
+            require(data.batches[0].material_index == 0 &&
+                        data.batches[0].instance_count == 2,
+                    "instanced batch did not retain its material or instance count");
+            require(data.vertices[1].tex_coord == std::array<float, 2>{1.0f, 0.0f},
+                    "mesh UVs were not preserved for material texture sampling");
+            require(data.instances[0].clip_transform_x[3] <
+                        data.instances[1].clip_transform_x[3],
+                    "node transforms did not affect per-instance transforms");
 
-            float first_center_x = 0.0f;
-            float second_center_x = 0.0f;
-            for (std::size_t index = 0; index < 3; ++index)
-                first_center_x += data.vertices[index].clip_position[0] / 3.0f;
-            for (std::size_t index = 3; index < 6; ++index)
-                second_center_x += data.vertices[index].clip_position[0] / 3.0f;
-            require(first_center_x < second_center_x,
-                    "node transforms did not affect the rendered mesh positions");
-            require(data.vertices.front().color == std::array<float, 4>{0.8f, 0.5f, 0.25f, 1.0f},
-                    "material base-color factor was not propagated to vertices");
-
-            for (const rendering::RenderVertex& vertex : data.vertices)
+            for (const rendering::RenderInstance& instance : data.instances)
             {
-                require(std::abs(vertex.clip_position[0]) <= 1.0f &&
-                            std::abs(vertex.clip_position[1]) <= 1.0f &&
-                            vertex.clip_position[2] >= 0.0f && vertex.clip_position[2] <= 1.0f,
-                        "bounds-fit camera produced a clip-space position outside the view");
+                for (const rendering::RenderVertex& vertex : data.vertices)
+                {
+                    const float x = vertex.position[0] * instance.clip_transform_x[0] +
+                                    vertex.position[1] * instance.clip_transform_x[1] +
+                                    vertex.position[2] * instance.clip_transform_x[2] +
+                                    instance.clip_transform_x[3];
+                    const float y = vertex.position[0] * instance.clip_transform_y[0] +
+                                    vertex.position[1] * instance.clip_transform_y[1] +
+                                    vertex.position[2] * instance.clip_transform_y[2] +
+                                    instance.clip_transform_y[3];
+                    const float z = vertex.position[0] * instance.clip_transform_z[0] +
+                                    vertex.position[1] * instance.clip_transform_z[1] +
+                                    vertex.position[2] * instance.clip_transform_z[2] +
+                                    instance.clip_transform_z[3];
+                    require(std::abs(x) <= 1.0f && std::abs(y) <= 1.0f && z >= 0.0f &&
+                                z <= 1.0f,
+                            "bounds-fit camera produced an instance outside the clip volume (" +
+                                std::to_string(x) + ", " + std::to_string(y) + ", " +
+                                std::to_string(z) + ")");
+                }
             }
         }
 
@@ -104,6 +118,13 @@ namespace Wesd::tests
             auto overflowing_projection = rendering::prepare_static_scene(scene, 1.0f);
             require(!overflowing_projection.succeeded(),
                     "non-finite camera projection was accepted");
+
+            scene = make_triangle_scene();
+            scene.materials[0].base_color_image = 1;
+            auto missing_image = rendering::prepare_static_scene(scene, 1.0f);
+            require(!missing_image.succeeded() &&
+                        missing_image.diagnostic.find("image index") != std::string::npos,
+                    "material reference to a missing texture image was accepted");
         }
 
         void validates_render_scene_submission_data(const TestOptions&)
@@ -114,10 +135,14 @@ namespace Wesd::tests
                         empty.diagnostic.find("indexed geometry") != std::string::npos,
                     "empty render payload was accepted");
 
-            data.vertices = {{{{-1.0f, -1.0f, 0.5f}}, {{1.0f, 0.0f, 0.0f, 1.0f}}},
-                             {{{1.0f, -1.0f, 0.5f}}, {{0.0f, 1.0f, 0.0f, 1.0f}}},
-                             {{{0.0f, 1.0f, 0.5f}}, {{0.0f, 0.0f, 1.0f, 1.0f}}}};
+            data.vertices = {{{-1.0f, -1.0f, 0.5f}, {0.0f, 0.0f}},
+                             {{1.0f, -1.0f, 0.5f}, {1.0f, 0.0f}},
+                             {{0.0f, 1.0f, 0.5f}, {0.5f, 1.0f}}};
             data.indices = {0, 1, 2};
+            data.instances = {{{1.0f, 0.0f, 0.0f, 0.0f},
+                               {0.0f, 1.0f, 0.0f, 0.0f},
+                               {0.0f, 0.0f, 1.0f, 0.0f}}};
+            data.batches = {{0, 3, 0, 3, 0, 1, std::nullopt}};
             require(rendering::validate_render_scene_data(data).succeeded(),
                     "valid triangle render payload was rejected");
 
@@ -135,18 +160,60 @@ namespace Wesd::tests
                     "out-of-range render index was accepted");
 
             data.indices = {0, 1, 2};
-            data.vertices[1].clip_position[0] = std::numeric_limits<float>::quiet_NaN();
-            auto non_finite_position = rendering::validate_render_scene_data(data);
-            require(!non_finite_position.succeeded() &&
-                        non_finite_position.diagnostic.find("non-finite") != std::string::npos,
-                    "non-finite render position was accepted");
+            data.vertices[1].tex_coord[0] = std::numeric_limits<float>::quiet_NaN();
+            auto non_finite_tex_coord = rendering::validate_render_scene_data(data);
+            require(!non_finite_tex_coord.succeeded() &&
+                        non_finite_tex_coord.diagnostic.find("non-finite") != std::string::npos,
+                    "non-finite texture coordinate was accepted");
 
-            data.vertices[1].clip_position[0] = 0.0f;
-            data.vertices[1].color[2] = 1.5f;
-            auto invalid_color = rendering::validate_render_scene_data(data);
-            require(!invalid_color.succeeded() &&
-                        invalid_color.diagnostic.find("color") != std::string::npos,
-                    "out-of-range render color was accepted");
+            data.vertices[1].tex_coord[0] = 0.0f;
+            data.batches[0].first_instance = 1;
+            auto invalid_batch = rendering::validate_render_scene_data(data);
+            require(!invalid_batch.succeeded() &&
+                        invalid_batch.diagnostic.find("batch range") != std::string::npos,
+                    "out-of-range instance batch was accepted");
+        }
+
+        void prepares_scene_for_changed_and_rejects_invalid_views(const TestOptions&)
+        {
+            const assets::CpuStaticScene scene = make_triangle_scene();
+            const auto default_view = rendering::prepare_static_scene(scene, 1.0f);
+            require(default_view.succeeded(), default_view.diagnostic);
+
+            rendering::RenderView orbit_view;
+            orbit_view.yaw_radians += 0.5f;
+            const auto rotated_view = rendering::prepare_static_scene(scene, 1.0f, orbit_view);
+            require(rotated_view.succeeded(), rotated_view.diagnostic);
+            require(default_view.data->instances[0].clip_transform_x !=
+                        rotated_view.data->instances[0].clip_transform_x,
+                    "changing the view yaw did not change prepared instance transforms");
+
+            rendering::RenderView invalid_view;
+            invalid_view.pitch_radians = std::numeric_limits<float>::quiet_NaN();
+            const auto invalid = rendering::prepare_static_scene(scene, 1.0f, invalid_view);
+            require(!invalid.succeeded() &&
+                        invalid.diagnostic.find("Camera view") != std::string::npos,
+                    "non-finite camera view was accepted");
+        }
+
+        void prepares_alpha_mask_materials_and_rejects_invalid_cutoffs(const TestOptions&)
+        {
+            assets::CpuStaticScene scene = make_triangle_scene();
+            scene.materials[0].alpha_mode = assets::CpuMaterial::AlphaMode::Mask;
+            scene.materials[0].alpha_cutoff = 0.25f;
+            const auto prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches[0].material_index == 0 &&
+                        std::none_of(prepared.data->warnings.begin(), prepared.data->warnings.end(),
+                                     [](const std::string& warning)
+                                     { return warning.find("alpha") != std::string::npos; }),
+                    "alpha-mask material was reported as unsupported");
+
+            scene.materials[0].alpha_cutoff = 1.5f;
+            const auto invalid = rendering::prepare_static_scene(scene, 1.0f);
+            require(!invalid.succeeded() &&
+                        invalid.diagnostic.find("alpha cutoff") != std::string::npos,
+                    "invalid alpha-mask cutoff was accepted");
         }
     } // namespace
 
@@ -160,5 +227,9 @@ namespace Wesd::tests
                            rejects_missing_geometry_and_invalid_camera});
         r_tests.push_back(
             {"render-data", "submission-data-validation", validates_render_scene_submission_data});
+        r_tests.push_back({"render-data", "interactive-view-data",
+                           prepares_scene_for_changed_and_rejects_invalid_views});
+        r_tests.push_back({"render-data", "alpha-mask-material",
+                           prepares_alpha_mask_materials_and_rejects_invalid_cutoffs});
     }
 } // namespace Wesd::tests
