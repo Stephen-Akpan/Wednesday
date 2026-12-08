@@ -281,4 +281,61 @@ namespace Wesd::rendering
         result.data = std::move(draw_data);
         return result;
     }
+
+    RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data)
+    {
+        RenderSceneValidation result;
+        if (p_data.vertices.empty() || p_data.indices.empty())
+        {
+            result.diagnostic = "Render scene data must contain indexed geometry.";
+            return result;
+        }
+        if (p_data.indices.size() % 3 != 0)
+        {
+            result.diagnostic = "Render scene index count must describe complete triangles.";
+            return result;
+        }
+
+        const std::size_t max_draw_count = std::numeric_limits<std::uint32_t>::max();
+        if (p_data.vertices.size() > max_draw_count || p_data.indices.size() > max_draw_count)
+        {
+            result.diagnostic = "Render scene data exceeds the 32-bit draw count limit.";
+            return result;
+        }
+        if (p_data.vertices.size() >
+                std::numeric_limits<std::size_t>::max() / sizeof(RenderVertex) ||
+            p_data.indices.size() > std::numeric_limits<std::size_t>::max() / sizeof(std::uint32_t))
+        {
+            result.diagnostic = "Render scene buffer size exceeds the platform size limit.";
+            return result;
+        }
+
+        for (const RenderVertex& vertex : p_data.vertices)
+        {
+            if (!std::all_of(vertex.clip_position.begin(), vertex.clip_position.end(),
+                             [](float value) { return std::isfinite(value); }))
+            {
+                result.diagnostic = "Render scene contains a non-finite clip-space position.";
+                return result;
+            }
+            if (!valid_color(vertex.color))
+            {
+                result.diagnostic =
+                    "Render scene vertex color must contain finite values in [0, 1].";
+                return result;
+            }
+        }
+
+        for (std::uint32_t index : p_data.indices)
+        {
+            if (index >= p_data.vertices.size())
+            {
+                result.diagnostic = "Render scene index references a missing vertex.";
+                return result;
+            }
+        }
+
+        result.valid = true;
+        return result;
+    }
 } // namespace Wesd::rendering

@@ -26,6 +26,17 @@ namespace Wesd::rendering
         std::vector<std::string> warnings;
     };
 
+    struct RenderSceneValidation
+    {
+        bool valid = false;
+        std::string diagnostic;
+
+        bool succeeded() const noexcept
+        {
+            return valid;
+        }
+    };
+
     struct RenderScenePreparation
     {
         std::optional<RenderSceneData> data;
@@ -40,4 +51,5 @@ namespace Wesd::rendering
     RenderScenePreparation prepare_static_scene(
         const assets::CpuStaticScene& p_scene,
         float p_aspect_ratio);
+    RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data);
 }

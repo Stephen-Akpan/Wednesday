@@ -10,9 +10,11 @@ three-frame D3D12 and Vulkan static-asset smokes pass on the development
 machine. The implementation slice is complete, but Phase 4 verification is
 not fully closed. Opt-in, backend-labelled GPU integration tests now exercise
 an imported-scene draw and resize; both D3D12 and Vulkan pass locally in
-Debug. The Release build of the new mesh-rendering path and pixel-level
-confirmation of visible output remain outstanding carry-over items in
-[`PHASE_5_PLAN.md`](PHASE_5_PLAN.md). Materials, lighting, shadows, batching,
+Debug. The optional-renderer Release build was attempted serially but
+exhausted disk space during Diligent Vulkan compilation; pixel-level
+confirmation of visible output also remains outstanding. The remaining
+verification work is tracked in [`PHASE_5_PLAN.md`](PHASE_5_PLAN.md).
+Materials, lighting, shadows, batching,
 and renderer-system capabilities are Phase 5 scope, not Phase 4 defects.
 
 ## Goal

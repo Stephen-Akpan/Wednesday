@@ -457,6 +457,15 @@ void main(in PSInput Input, out PSOutput Output)
                         result.diagnostic = "Scene preparation failed: " + prepared.diagnostic;
                         return result;
                     }
+                    const RenderSceneValidation validation =
+                        validate_render_scene_data(*prepared.data);
+                    if (!validation.succeeded())
+                    {
+                        context->Flush();
+                        result.diagnostic =
+                            "Prepared scene data is invalid: " + validation.diagnostic;
+                        return result;
+                    }
 
                     Diligent::RefCntAutoPtr<Diligent::IBuffer> updated_vertex_buffer;
                     if (!create_immutable_buffer(

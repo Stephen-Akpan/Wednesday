@@ -43,6 +43,8 @@ namespace Wesd::tests
             const rendering::RenderSceneData& data = *prepared.data;
             require(data.vertices.size() == 6 && data.indices.size() == 6,
                     "shared mesh instances were not flattened into indexed geometry");
+            require(rendering::validate_render_scene_data(data).succeeded(),
+                    "prepared render data failed its GPU submission validation");
 
             float first_center_x = 0.0f;
             float second_center_x = 0.0f;
@@ -103,6 +105,49 @@ namespace Wesd::tests
             require(!overflowing_projection.succeeded(),
                     "non-finite camera projection was accepted");
         }
+
+        void validates_render_scene_submission_data(const TestOptions&)
+        {
+            rendering::RenderSceneData data;
+            auto empty = rendering::validate_render_scene_data(data);
+            require(!empty.succeeded() &&
+                        empty.diagnostic.find("indexed geometry") != std::string::npos,
+                    "empty render payload was accepted");
+
+            data.vertices = {{{{-1.0f, -1.0f, 0.5f}}, {{1.0f, 0.0f, 0.0f, 1.0f}}},
+                             {{{1.0f, -1.0f, 0.5f}}, {{0.0f, 1.0f, 0.0f, 1.0f}}},
+                             {{{0.0f, 1.0f, 0.5f}}, {{0.0f, 0.0f, 1.0f, 1.0f}}}};
+            data.indices = {0, 1, 2};
+            require(rendering::validate_render_scene_data(data).succeeded(),
+                    "valid triangle render payload was rejected");
+
+            data.indices = {0, 1};
+            auto incomplete_triangle = rendering::validate_render_scene_data(data);
+            require(!incomplete_triangle.succeeded() &&
+                        incomplete_triangle.diagnostic.find("complete triangles") !=
+                            std::string::npos,
+                    "incomplete triangle index data was accepted");
+
+            data.indices = {0, 1, 3};
+            auto missing_vertex = rendering::validate_render_scene_data(data);
+            require(!missing_vertex.succeeded() &&
+                        missing_vertex.diagnostic.find("missing vertex") != std::string::npos,
+                    "out-of-range render index was accepted");
+
+            data.indices = {0, 1, 2};
+            data.vertices[1].clip_position[0] = std::numeric_limits<float>::quiet_NaN();
+            auto non_finite_position = rendering::validate_render_scene_data(data);
+            require(!non_finite_position.succeeded() &&
+                        non_finite_position.diagnostic.find("non-finite") != std::string::npos,
+                    "non-finite render position was accepted");
+
+            data.vertices[1].clip_position[0] = 0.0f;
+            data.vertices[1].color[2] = 1.5f;
+            auto invalid_color = rendering::validate_render_scene_data(data);
+            require(!invalid_color.succeeded() &&
+                        invalid_color.diagnostic.find("color") != std::string::npos,
+                    "out-of-range render color was accepted");
+        }
     } // namespace
 
     void register_render_scene_data_tests(std::vector<TestCase>& r_tests)
@@ -113,5 +158,7 @@ namespace Wesd::tests
                            rejects_invalid_mesh_indices_and_hierarchy});
         r_tests.push_back({"render-data", "empty-geometry-and-invalid-camera",
                            rejects_missing_geometry_and_invalid_camera});
+        r_tests.push_back(
+            {"render-data", "submission-data-validation", validates_render_scene_submission_data});
     }
 } // namespace Wesd::tests

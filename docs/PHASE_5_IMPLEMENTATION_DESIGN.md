@@ -52,3 +52,43 @@ transient CLI/integration-test controls and are not serialized.
 - Run the optional renderer in Release configuration when build capacity
   permits; the Phase 4 static-mesh Release check remains a separate carry-over
   until verified.
+
+## Immutable scene submission and GPU resource validation
+
+### Public API and dependencies
+
+- Add a CPU-only validator for prepared `RenderSceneData`. Verify non-empty
+  triangle geometry, index bounds, finite clip-space positions, and finite
+  normalized colors before GPU buffer creation.
+- Keep the prepared CPU snapshot owned and read-only through validation and
+  buffer upload. Keep Diligent object types private to `Renderer.cpp`.
+- Do not add a GPU resource cache yet. The current CLI submits one static
+  scene per renderer invocation and has no cross-invocation resource reuse;
+  per-run resources are the smallest correct lifetime. Revisit handles or
+  caching when independent frames actually share meshes/materials.
+
+### Ownership, threading, and lifetime
+
+- Scene preparation and validation run on the calling thread before data is
+  submitted to the renderer. GPU buffers and pipelines are created, replaced,
+  and released on the renderer owner thread.
+- The vertex/index buffers and pipeline remain local to one renderer run and
+  alive through its submitted frames. Flush the immediate context before
+  returning; declaration/destruction order releases those resources before
+  the swap chain, context, and device.
+- Resize replaces only the aspect-ratio-dependent vertex buffer. The immutable
+  index buffer remains valid for the duration of the run.
+
+### Serialization impact
+
+No scene or project format changes; this validates existing transient render
+data only.
+
+### Verification
+
+- Add CPU tests for valid data and malformed indices, topology, positions,
+  colors, and empty payloads.
+- Run headless CTest and the opt-in Debug D3D12/Vulkan integration tests.
+- Retry the optional-renderer Release build when disk capacity permits. The
+  previous serial attempt exhausted the C: drive while compiling Diligent's
+  Vulkan backend.

@@ -6,7 +6,10 @@ Implementation underway. The first Phase 5 slice has added opt-in,
 backend-labelled GPU tests, a deterministic resize probe, and explicit
 environment-unavailable reporting. D3D12 and Vulkan integration tests pass
 locally in Debug. The Release mesh-renderer build and pixel-level content
-verification remain open Phase 4 carry-over items.
+verification remain open Phase 4 carry-over items. A serial Release build
+attempt exhausted disk space while compiling Diligent's Vulkan backend.
+The next slice validates prepared render data at the GPU handoff; headless
+and optional-renderer Debug CTest suites pass with that check.
 
 ## Goal
 
@@ -33,7 +36,9 @@ headless CTest suite, and report environment unavailability as a CTest skip.
 The following items remain unverified or incomplete:
 
 - Run and record a Release build of the new static-mesh renderer path, in
-  addition to the already verified Debug build and headless tests.
+  addition to the already verified Debug build and headless tests. A serial
+  attempt exhausted the available C: drive space during Vulkan compilation;
+  retry when the build environment has more capacity.
 - Scene runs now require and report indexed-draw submission, but a draw call
   does not prove visible pixels. Add a robust content check when practical
   (for example, controlled readback); do not require fragile screenshot
@@ -97,9 +102,11 @@ deferred by Phase 4 and are Phase 5 work, not Phase 4 defects.
 ### 0. Close Phase 4 verification gaps
 
 The labelled integration mode, deterministic resize exercise, and
-environment-unavailable skip reporting are implemented. The remaining work is
-the optional-renderer Release build and deciding whether pixel-level output
-verification is practical without brittle screenshot comparison.
+environment-unavailable skip reporting are implemented. The optional-renderer
+Release build was attempted serially but could not complete because the
+available C: drive space was exhausted while compiling Vulkan. Retry when
+build capacity permits; decide whether pixel-level output verification is
+practical without brittle screenshot comparison.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
 or an explicit recorded skip reason; optional-renderer Release build verified;
@@ -108,11 +115,15 @@ desirable but is not a gate if it requires fragile capture matching.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 
-Specify the renderer lifecycle and immutable frame data contract. Add the
-minimum resource handles/cache needed to share uploaded meshes, textures, and
-materials safely across frames. Keep GPU object creation, replacement, and
-release on the owner thread; add CPU tests for frame extraction and resource
-description validation.
+Specify the renderer lifecycle and immutable frame data contract. Validate
+prepared scene payloads before GPU buffer creation. Keep GPU object creation,
+replacement, and release on the owner thread, using per-run resource
+lifetimes. Defer shared handles/caching until multiple independent frames
+actually reuse meshes or materials; add CPU tests for malformed frame data.
+The initial implementation validates indices, triangle topology, buffer-size
+limits, positions, and colors before upload. GPU resources stay scoped to the
+renderer run, are flushed before destruction, and are recreated only where
+resize changes aspect-dependent vertex data.
 
 **Exit gate:** multiple renderables can be submitted from an immutable frame
 snapshot; resize and shutdown release or retain resources according to a
