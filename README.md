@@ -34,6 +34,11 @@ lighting, and alpha modes are deferred. The architecture and current
 implementation slice are documented in
 [`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md) and
 [`docs/PHASE_4_IMPLEMENTATION_DESIGN.md`](docs/PHASE_4_IMPLEMENTATION_DESIGN.md).
+Phase 4 still needs automated GPU integration/resize coverage and a Release
+build of the mesh path; these gaps are carried into the first milestone of
+[`docs/PHASE_5_PLAN.md`](docs/PHASE_5_PLAN.md). Phase 5 prioritizes material
+and resource contracts, batching/instancing, lighting/shadows, and a
+need-driven render graph before physics and audio integration.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64

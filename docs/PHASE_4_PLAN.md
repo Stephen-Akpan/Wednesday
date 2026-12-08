@@ -7,8 +7,12 @@ backends and GLFW. The CLI supports both a bounded clear/present smoke and
 rendering an imported static glTF/GLB scene through a shared indexed,
 vertex-color pipeline. CPU-side scene preparation has headless tests, and
 three-frame D3D12 and Vulkan static-asset smokes pass on the development
-machine. Remaining Phase 4 work includes automated graphics integration
-coverage and later material, lighting, and renderer-system capabilities.
+machine. The implementation slice is complete, but Phase 4 verification is
+not fully closed: automated graphics integration coverage, an exercised
+resize path, and a Release build of the new mesh-rendering path remain
+outstanding. These are explicit carry-over items in
+[`PHASE_5_PLAN.md`](PHASE_5_PLAN.md). Materials, lighting, shadows, batching,
+and renderer-system capabilities are Phase 5 scope, not Phase 4 defects.
 
 ## Goal
 
@@ -179,6 +183,19 @@ command are implemented. The current renderer uploads and draws static
 triangle geometry with material base-color factors; textures, PBR lighting,
 and alpha modes are reported as unsupported and remain out of scope for this
 slice.
+
+## Verification carry-over
+
+- The D3D12 and Vulkan three-frame fixture runs are manual local smokes, not
+  separately labelled automated GPU integration tests.
+- Automated coverage still needs to exercise backend/swap-chain startup,
+  imported-scene drawing, resize, and clean shutdown with clear skip reasons
+  when the required device/display is unavailable.
+- Re-run the optional renderer in Release configuration; the recent mesh
+  rendering changes have only been verified in Debug.
+- A successful frame count does not yet assert visible scene content. Add a
+  robust content check when practical without relying on brittle screenshot
+  matching.
 
 ## Explicitly deferred
 
