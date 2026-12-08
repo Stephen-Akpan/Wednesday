@@ -45,3 +45,52 @@ runtime smoke options, not serialized scene properties.
 - Run a Vulkan smoke test when a Vulkan loader, compatible device, and display
   are available. Backend/device/display failures must be explicit and nonzero.
 - Keep GPU integration checks separate from CPU-only tests.
+
+## Static-scene mesh draw slice
+
+### Public API and dependencies
+
+- Add graphics-independent `RenderSceneData` and a preparation function in
+  `wednesday_core`. It accepts immutable `CpuStaticScene` data and an aspect
+  ratio, applies node transforms, validates instances/indices/material
+  references, and returns one indexed vertex-color draw.
+- Fit a simple orthographic preview camera to the transformed scene bounds.
+  Store clip-space positions in prepared CPU vertices so the common Diligent
+  path needs no backend-specific camera buffer or shader matrix convention.
+- Add `run_scene_frames` to the optional renderer API. It accepts the prepared
+  CPU scene input and options, while all Diligent objects remain private to
+  `Renderer.cpp`.
+- `wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan [--frames N]`
+  imports an optional asset through `AssetPipeline`; with no asset it retains
+  the clear-only smoke mode.
+- Use one shared HLSL vertex-color pipeline, immutable vertex/index buffers,
+  depth testing, and the same indexed draw sequence for D3D12 and Vulkan.
+  Base-color factors are shown as unlit colors. Textures, PBR lighting, and
+  alpha blending/masking remain explicitly unsupported and are reported.
+- Match shader stage interfaces and the minimal PSO setup against the legacy
+  `DebugRenderer` path as well as Diligent samples; the old `RenderDriver`
+  provides the established resource-creation/submission boundary, while the
+  new renderer keeps those objects private to its implementation.
+
+### Ownership, threading, and lifetime
+
+- Asset parsing remains on the existing bounded worker pool and publishes
+  immutable CPU data on the CLI owner thread. The renderer is called only
+  after successful publication.
+- Scene flattening and GPU buffer/pipeline creation run on the renderer owner
+  thread for this slice. No worker receives a Diligent object or mutable node.
+- Device, context, swap chain, pipeline, and buffers remain alive through all
+  draws and are released before GLFW/window teardown.
+
+### Serialization impact
+
+No scene or project format changes. The fit-to-bounds preview camera is
+transient and has no serialized settings.
+
+### Verification
+
+- Add CPU tests for transformed/instanced geometry, camera fitting, material
+  color propagation, and malformed indices without Diligent or a display.
+- Keep headless Debug/Release CTest independent of the renderer option.
+- Build the optional Diligent target and render the real static triangle
+  fixture with bounded D3D12 and Vulkan runs where available.

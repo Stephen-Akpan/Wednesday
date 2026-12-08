@@ -2,10 +2,13 @@
 
 ## Status
 
-Implementation has started. The opt-in `wednesday_renderer` target now builds
-DiligentCore's D3D12/Vulkan backends and GLFW, and `wednesday render` can run a
-bounded windowed clear/present smoke. Mesh drawing, asset upload, and graphics
-integration validation remain future milestones.
+The opt-in `wednesday_renderer` target builds DiligentCore's D3D12/Vulkan
+backends and GLFW. The CLI supports both a bounded clear/present smoke and
+rendering an imported static glTF/GLB scene through a shared indexed,
+vertex-color pipeline. CPU-side scene preparation has headless tests, and
+three-frame D3D12 and Vulkan static-asset smokes pass on the development
+machine. Remaining Phase 4 work includes automated graphics integration
+coverage and later material, lighting, and renderer-system capabilities.
 
 ## Goal
 
@@ -172,9 +175,10 @@ The initial implementation contract and lifetime/verification details are in
 ## Phase 3 prerequisite and scope gate
 
 The CPU pipeline, production static glTF/GLB importer, and `wednesday import`
-command are implemented. The current Phase 4 clear-frame smoke does not yet
-upload or draw that imported data; real asset-to-screen remains the vertical
-slice acceptance gate.
+command are implemented. The current renderer uploads and draws static
+triangle geometry with material base-color factors; textures, PBR lighting,
+and alpha modes are reported as unsupported and remain out of scope for this
+slice.
 
 ## Explicitly deferred
 

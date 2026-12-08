@@ -17,7 +17,9 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 
@@ -38,9 +40,9 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|math|memory|assets|importer|world|serialization|scheduler] [--workers N|auto]\n"
+            << "  wednesday test [--suite all|core|math|memory|assets|importer|render-data|world|serialization|scheduler] [--workers N|auto]\n"
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
-            << "  wednesday render --backend d3d12|vulkan [--frames N]\n"
+            << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan [--frames N] [--workers N|auto]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
@@ -130,6 +132,79 @@ namespace
         return result;
     }
 
+    struct ImportedStaticScene
+    {
+        std::shared_ptr<const Wesd::assets::CpuStaticScene> scene;
+        std::string importer_id;
+        std::optional<Wesd::assets::AssetError> error;
+    };
+
+    ImportedStaticScene import_static_scene(
+        const std::filesystem::path& p_path,
+        std::size_t p_worker_count)
+    {
+        Wesd::Logger logger(std::cerr);
+        Wesd::WorkerPool workers(p_worker_count, 8, logger);
+        auto importer =
+            std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
+        Wesd::assets::AssetPipeline pipeline(workers, importer, 1);
+        auto handle = pipeline.request_static_scene(p_path);
+        ImportedStaticScene imported;
+        imported.importer_id = importer->identifier();
+
+        const auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::minutes(10);
+        for (;;)
+        {
+            pipeline.pump_completions();
+            const Wesd::assets::AssetState state = handle.state();
+            if (state == Wesd::assets::AssetState::Ready)
+            {
+                imported.scene = handle.get();
+                break;
+            }
+            if (state == Wesd::assets::AssetState::Failed ||
+                state == Wesd::assets::AssetState::Cancelled)
+            {
+                imported.error = handle.error();
+                break;
+            }
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                handle.cancel();
+                imported.error = Wesd::assets::AssetError{
+                    Wesd::assets::AssetErrorCode::ImportFailed,
+                    p_path,
+                    "worker",
+                    "timed out waiting for asset workers"
+                };
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        pipeline.shutdown();
+        workers.shutdown();
+        return imported;
+    }
+
+    void print_import_error(
+        std::string_view p_operation,
+        const std::optional<Wesd::assets::AssetError>& p_error)
+    {
+        if (p_error)
+        {
+            std::cerr << p_operation << " [" << static_cast<int>(p_error->code)
+                << "] " << p_error->source_path.string()
+                << " (" << p_error->stage << "): "
+                << p_error->message << '\n';
+        }
+        else
+        {
+            std::cerr << p_operation << " without an error diagnostic.\n";
+        }
+    }
+
     int run_import_command(int argc, char** argv)
     {
         if (argc < 3)
@@ -156,58 +231,16 @@ namespace
 
         try
         {
-            Wesd::Logger logger(std::cerr);
-            Wesd::WorkerPool workers(worker_count, 8, logger);
-            auto importer =
-                std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
-            Wesd::assets::AssetPipeline pipeline(workers, importer, 1);
             const std::filesystem::path source_path(argv[2]);
-            auto handle = pipeline.request_static_scene(source_path);
-
-            const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::minutes(10);
-            for (;;)
+            ImportedStaticScene imported =
+                import_static_scene(source_path, worker_count);
+            if (!imported.scene)
             {
-                pipeline.pump_completions();
-                const Wesd::assets::AssetState state = handle.state();
-                if (state == Wesd::assets::AssetState::Ready ||
-                    state == Wesd::assets::AssetState::Failed ||
-                    state == Wesd::assets::AssetState::Cancelled)
-                {
-                    break;
-                }
-                if (std::chrono::steady_clock::now() >= deadline)
-                {
-                    handle.cancel();
-                    pipeline.shutdown();
-                    workers.shutdown();
-                    std::cerr << "Import failed: timed out waiting for asset workers.\n";
-                    return 1;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-
-            const auto state = handle.state();
-            if (state != Wesd::assets::AssetState::Ready)
-            {
-                const auto error = handle.error();
-                pipeline.shutdown();
-                workers.shutdown();
-                if (error)
-                {
-                    std::cerr << "Import failed [" << static_cast<int>(error->code)
-                        << "] " << error->source_path.string()
-                        << " (" << error->stage << "): "
-                        << error->message << '\n';
-                }
-                else
-                {
-                    std::cerr << "Import failed without an error diagnostic.\n";
-                }
+                print_import_error("Import failed", imported.error);
                 return 1;
             }
 
-            const auto scene = handle.get();
+            const auto& scene = imported.scene;
             std::size_t vertex_count = 0;
             std::size_t index_count = 0;
             std::size_t decoded_image_bytes = 0;
@@ -220,7 +253,7 @@ namespace
                 decoded_image_bytes += image.pixels.size();
 
             std::cout << "Asset: " << source_path.string() << '\n'
-                << "Importer: " << importer->identifier() << '\n'
+                << "Importer: " << imported.importer_id << '\n'
                 << "Source bytes: " << scene->source_bytes << '\n'
                 << "Nodes: " << scene->nodes.size() << '\n'
                 << "Meshes: " << scene->meshes.size() << '\n'
@@ -233,8 +266,6 @@ namespace
             for (const std::string& warning : scene->warnings)
                 std::cout << "Warning: " << warning << '\n';
 
-            pipeline.shutdown();
-            workers.shutdown();
             return 0;
         }
         catch (const std::exception& exception)
@@ -263,9 +294,19 @@ namespace
         return 1;
 #else
         Wesd::rendering::ClearFrameOptions options;
+        std::filesystem::path asset_path;
+        int option_start = 2;
+        if (argc > 2 && std::string_view(argv[2]).substr(0, 2) != "--")
+        {
+            asset_path = argv[2];
+            option_start = 3;
+        }
+
+        std::size_t worker_count = automatic_worker_count();
         bool backend_seen = false;
         bool frames_seen = false;
-        for (int index = 2; index < argc; ++index)
+        bool workers_seen = false;
+        for (int index = option_start; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
             if (argument == "--backend" && !backend_seen && index + 1 < argc)
@@ -290,10 +331,17 @@ namespace
                 ++index;
                 frames_seen = true;
             }
+            else if (argument == "--workers" && !workers_seen &&
+                index + 1 < argc &&
+                parse_worker_count(argv[index + 1], worker_count))
+            {
+                ++index;
+                workers_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid render option; use --backend d3d12|vulkan "
-                    << "and an optional positive --frames count.\n";
+                    << "with optional --frames N and --workers N|auto.\n";
                 return usage_error;
             }
         }
@@ -304,8 +352,28 @@ namespace
             return usage_error;
         }
 
-        const Wesd::rendering::RendererResult result =
-            Wesd::rendering::run_clear_frames(options);
+        std::optional<ImportedStaticScene> imported;
+        if (!asset_path.empty())
+        {
+            try
+            {
+                imported = import_static_scene(asset_path, worker_count);
+            }
+            catch (const std::exception& exception)
+            {
+                std::cerr << "Render import failed: " << exception.what() << '\n';
+                return 1;
+            }
+            if (!imported->scene)
+            {
+                print_import_error("Render import failed", imported->error);
+                return 1;
+            }
+        }
+
+        const Wesd::rendering::RendererResult result = imported
+            ? Wesd::rendering::run_scene_frames(*imported->scene, options)
+            : Wesd::rendering::run_clear_frames(options);
         if (!result.succeeded)
         {
             std::cerr << "Render failed [" << backend_name(options.backend)
@@ -314,6 +382,10 @@ namespace
         }
         std::cout << "Backend: " << backend_name(options.backend) << '\n'
             << "Frames rendered: " << result.frames_rendered << '\n';
+        if (imported)
+            std::cout << "Asset: " << asset_path.string() << '\n';
+        for (const std::string& warning : result.warnings)
+            std::cout << "Warning: " << warning << '\n';
         return 0;
 #endif
     }

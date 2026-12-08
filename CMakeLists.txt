@@ -92,6 +92,7 @@ add_library(wednesday_core
     src/core/WorkerPool.cpp
     src/assets/AssetPipeline.cpp
     src/assets/GltfStaticSceneImporter.cpp
+    src/rendering/RenderSceneData.cpp
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
     src/scene/SceneHost.cpp
@@ -105,6 +106,9 @@ target_include_directories(wednesday_core PRIVATE
 target_compile_features(wednesday_core PUBLIC cxx_std_20)
 target_link_libraries(wednesday_core PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
+if(WEDNESDAY_BUILD_RENDERER)
+    target_link_libraries(wednesday_renderer PRIVATE wednesday_core)
+endif()
 
 add_executable(wednesday
     tools/cli/main.cpp
@@ -113,6 +117,7 @@ add_executable(wednesday
     tests/GltfImporterTests.cpp
     tests/MathTests.cpp
     tests/MemoryTests.cpp
+    tests/RenderSceneDataTests.cpp
     tests/SceneHostTests.cpp
     tests/SerializationTests.cpp
     tests/TestRunner.cpp

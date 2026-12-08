@@ -3,6 +3,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
+
+namespace Wesd::assets
+{
+    struct CpuStaticScene;
+}
 
 namespace Wesd::rendering
 {
@@ -25,7 +31,11 @@ namespace Wesd::rendering
         bool succeeded = false;
         std::size_t frames_rendered = 0;
         std::string diagnostic;
+        std::vector<std::string> warnings;
     };
 
     RendererResult run_clear_frames(const ClearFrameOptions& p_options);
+    RendererResult run_scene_frames(
+        const assets::CpuStaticScene& p_scene,
+        const ClearFrameOptions& p_options);
 }
