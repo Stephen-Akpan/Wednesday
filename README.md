@@ -24,6 +24,10 @@ Phase 3's asset-pipeline scope is in
 resource-handle lifetime, cancellation model, and CLI output are confirmed.
 Implementation decisions and verification coverage are recorded in
 [`docs/PHASE_3_IMPLEMENTATION_DESIGN.md`](docs/PHASE_3_IMPLEMENTATION_DESIGN.md).
+The proposed DiligentCore-based rendering vertical slice is documented in
+[`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md). Phase 4 is planning only; the
+DiligentEngine checkout under `vendor/` has not yet been registered as a
+reproducibly pinned project dependency.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
