@@ -1,5 +1,10 @@
 # Phase 3 — Assets and asynchronous resource pipeline
 
+## Status
+
+The CPU-only asynchronous asset pipeline and initial static glTF/GLB importer
+are implemented. Renderer upload and scene instantiation remain deferred.
+
 ## Goal
 
 Build an owner-thread-managed asset pipeline that can read and prepare CPU
@@ -158,8 +163,17 @@ and notice; do not copy the old importer or its large dependency graph.
 - **CLI:** validate/import and print a deterministic report only. Do not create
   a normalized intermediate asset format in the first milestone.
 
-The parser and image-decoder versions, licenses, and pinned acquisition
-mechanism remain a dependency gate in implementation step 1.
+The importer uses TinyGLTF 2.8.10 and stb_image from the pinned DiligentTools
+submodule (revision `e628e1ac5e9c1d7315d4e983e52cdcd098e7fd4c`). Their upstream
+license/provenance notices remain in the vendor checkout; recursive
+submodule initialization restores their exact revisions.
+
+The implementation adds `.gltf` and `.glb` parsing, external and embedded
+buffers, image decoding, static triangles, transforms, base-color texture and
+factor data, and explicit warnings/errors for unsupported format features.
+Source and decoded-image byte/dimension limits are enforced before
+publication. The `wednesday import` command and focused parser fixtures provide
+the first user-facing and integration-test paths.
 
 ## Explicitly deferred
 

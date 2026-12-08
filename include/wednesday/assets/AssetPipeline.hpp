@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -33,6 +34,11 @@ namespace Wesd::assets
     enum class AssetErrorCode
     {
         InvalidRequest,
+        UnsupportedFormat,
+        UnsupportedFeature,
+        ReadFailed,
+        MalformedAsset,
+        ResourceLimit,
         QueueFull,
         WorkerPoolStopped,
         ImportFailed,
@@ -46,6 +52,16 @@ namespace Wesd::assets
         std::filesystem::path source_path;
         std::string stage;
         std::string message;
+    };
+
+    class AssetImportException final : public std::runtime_error
+    {
+    public:
+        explicit AssetImportException(AssetError p_error);
+        const AssetError& error() const noexcept;
+
+    private:
+        AssetError m_error;
     };
 
     struct CpuVertex
@@ -67,11 +83,21 @@ namespace Wesd::assets
 
     struct CpuMaterial
     {
+        enum class AlphaMode
+        {
+            Opaque,
+            Mask,
+            Blend
+        };
+
         std::string name;
         std::array<float, 4> base_color{ 1.0f, 1.0f, 1.0f, 1.0f };
         float metallic = 1.0f;
         float roughness = 1.0f;
         std::optional<std::size_t> base_color_image;
+        AlphaMode alpha_mode = AlphaMode::Opaque;
+        float alpha_cutoff = 0.5f;
+        bool double_sided = false;
     };
 
     struct CpuImage
@@ -96,6 +122,8 @@ namespace Wesd::assets
 
     struct CpuStaticScene
     {
+        std::uint64_t source_bytes = 0;
+        std::vector<std::string> warnings;
         std::vector<CpuSceneNode> nodes;
         std::vector<std::size_t> root_nodes;
         std::vector<CpuMesh> meshes;

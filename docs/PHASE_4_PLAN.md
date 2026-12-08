@@ -2,8 +2,10 @@
 
 ## Status
 
-Planning only. No renderer, windowing dependency, or Diligent build integration
-has been added to the Wednesday targets.
+Implementation has started. The opt-in `wednesday_renderer` target now builds
+DiligentCore's D3D12/Vulkan backends and GLFW, and `wednesday render` can run a
+bounded windowed clear/present smoke. Mesh drawing, asset upload, and graphics
+integration validation remain future milestones.
 
 ## Goal
 
@@ -29,15 +31,17 @@ a port of the legacy renderer or a feature-complete rendering system.
 - The new `wednesday_core` is deliberately headless. Diligent types and
   graphics dependencies must not enter its public headers, scene model,
   asset data, or CLI test runner.
-- The workspace contains a DiligentEngine checkout at parent revision
-  `45f0b9525d840b1d44ddd3e5f5dbaf0f7eaad13f` with DiligentCore submodule
-  `9952102db9d4beaadcb40aef5372dc71e0f8dc09`. The source is under
-  `vendor/DiligentEngine` and is currently an untracked nested repository in
-  Wednesday. Treat these hashes as the observed starting point, not yet as an
-  approved permanent dependency pin.
+- The project pins DiligentEngine at
+  `45f0b9525d840b1d44ddd3e5f5dbaf0f7eaad13f`, with DiligentCore at
+  `9952102db9d4beaadcb40aef5372dc71e0f8dc09` and DiligentTools at
+  `e628e1ac5e9c1d7315d4e983e52cdcd098e7fd4c`. Recursive Git submodules retain
+  the required dependency revisions.
+- GLFW is pinned through DiligentSamples' submodule at
+  `b35641f4a3c62aa86a0b3c983d163bc0fe36026d`.
 - DiligentEngine's top-level CMake enables Tools, FX, and Samples by default.
-  The Wednesday integration should disable those unrelated modules and build
-  only the DiligentCore pieces needed by the renderer.
+  The Wednesday CMake integration disables Tools, FX, Samples, docs, and
+  DiligentCore tests, building only the DiligentCore pieces needed by the
+  renderer.
 - The checked-in DiligentEngine license is Apache-2.0. Preserve its license
   and notices when registering the dependency.
 
@@ -145,6 +149,9 @@ animation, and GPU timing infrastructure.
 6. **Verification:** run headless Debug/Release tests, graphics-independent
    renderer unit tests, and backend-labeled integration smoke tests.
 
+The initial implementation contract and lifetime/verification details are in
+[`PHASE_4_IMPLEMENTATION_DESIGN.md`](PHASE_4_IMPLEMENTATION_DESIGN.md).
+
 ## Acceptance criteria
 
 - Headless engine targets and tests do not link to DiligentCore or require a
@@ -164,11 +171,10 @@ animation, and GPU timing infrastructure.
 
 ## Phase 3 prerequisite and scope gate
 
-The CPU pipeline exists, but the production glTF/GLB importer and
-`wednesday import` command are not yet implemented. Prefer completing those
-Phase 3 acceptance items before making real-asset rendering the Phase 4
-vertical-slice gate. Backend bring-up can proceed earlier using a synthetic
-mesh, but that is only a development milestone.
+The CPU pipeline, production static glTF/GLB importer, and `wednesday import`
+command are implemented. The current Phase 4 clear-frame smoke does not yet
+upload or draw that imported data; real asset-to-screen remains the vertical
+slice acceptance gate.
 
 ## Explicitly deferred
 

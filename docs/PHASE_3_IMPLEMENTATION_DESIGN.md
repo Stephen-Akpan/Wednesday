@@ -62,8 +62,13 @@ Release before adopting any legacy template headers.
 - `AssetPipeline` borrows the existing `WorkerPool` and a shared importer,
   records its owner thread, and offers `request`, `pump_completions`, and
   `shutdown`. Do not add a process-global manager or renderer dependency.
-- Defer glTF/parser/decoder integration until version, license, source, and
-  reproducible pinning are verified against the selected fixture.
+- The production static-scene importer uses TinyGLTF 2.8.10 and stb_image
+  from DiligentTools revision
+  `e628e1ac5e9c1d7315d4e983e52cdcd098e7fd4c`. The top-level DiligentEngine
+  checkout is registered as a pinned submodule; recursive initialization
+  obtains DiligentTools and its exact parser/decoder submodule revisions.
+- Parse `.gltf` and `.glb` into owned CPU scene data. Keep GPU resources,
+  `Node*`, and Diligent types out of the pipeline and importer.
 
 ### Ownership and concurrency
 
@@ -84,8 +89,10 @@ Release before adopting any legacy template headers.
   results before destruction.
 - The initial core validates hierarchy references, transforms, vertex/index
   bounds, material values, and decoded image byte counts before publication.
-  File-size limits, a real glTF reader/decoder, the `import` CLI command, and
-  real-format fixtures remain behind the dependency/provenance gate.
+- Import reads are bounded to 256 MiB per source file and 512 MiB aggregate
+  source data; decoded images are bounded to 256 MiB each, 512 MiB aggregate,
+  and 16384 pixels per dimension. Cancellation is checked between reads,
+  image decodes, and long accessor walks.
 
 ### Verification
 
@@ -94,3 +101,8 @@ key separation, queued/loading/publication states, owner-thread publication,
 per-consumer cancellation, queue-full/stopped failures, importer exceptions,
 and shutdown with work queued/running/completed. Run one-worker deterministic
 tests and bounded multi-worker repeats in Debug and Release.
+
+The real importer suite covers embedded `.gltf`, `.glb`, external binary
+buffers, malformed accessor ranges, unsupported required extensions, and
+unsupported formats. The `wednesday import` CLI reports source/object/image
+counts and warnings and returns a nonzero diagnostic for import failures.

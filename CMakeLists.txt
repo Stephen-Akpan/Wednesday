@@ -16,6 +16,71 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
+set(WEDNESDAY_DILIGENT_VENDOR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/DiligentEngine")
+set(WEDNESDAY_TINYGLTF_INCLUDE
+    "${WEDNESDAY_DILIGENT_VENDOR}/DiligentTools/ThirdParty/tinygltf")
+set(WEDNESDAY_STB_INCLUDE
+    "${WEDNESDAY_DILIGENT_VENDOR}/DiligentTools/ThirdParty/stb")
+set(WEDNESDAY_JSON_INCLUDE
+    "${WEDNESDAY_DILIGENT_VENDOR}/DiligentTools/ThirdParty/json/single_include/nlohmann")
+
+foreach(required_path IN ITEMS
+    "${WEDNESDAY_TINYGLTF_INCLUDE}/tiny_gltf.h"
+    "${WEDNESDAY_STB_INCLUDE}/stb_image.h"
+    "${WEDNESDAY_JSON_INCLUDE}/json.hpp")
+    if(NOT EXISTS "${required_path}")
+        message(FATAL_ERROR
+            "The pinned DiligentEngine checkout is missing ${required_path}. "
+            "Initialize vendor submodules recursively before configuring Wednesday.")
+    endif()
+endforeach()
+
+option(WEDNESDAY_BUILD_RENDERER "Build the DiligentCore-backed renderer" OFF)
+if(WEDNESDAY_BUILD_RENDERER)
+    if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR
+            "The initial GLFW native-window adapter supports Windows and Linux.")
+    endif()
+
+    foreach(diligent_option IN ITEMS
+        DILIGENT_BUILD_TOOLS
+        DILIGENT_BUILD_FX
+        DILIGENT_BUILD_SAMPLES
+        DILIGENT_BUILD_DOCS
+        DILIGENT_BUILD_TESTS
+        DILIGENT_INSTALL_CORE)
+        set(${diligent_option} OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+    endforeach()
+
+    set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+    set(GLFW_BUILD_TESTS OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+    set(GLFW_BUILD_DOCS OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+    set(GLFW_INSTALL OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+
+    add_subdirectory("${WEDNESDAY_DILIGENT_VENDOR}" "${CMAKE_CURRENT_BINARY_DIR}/DiligentEngine" EXCLUDE_FROM_ALL)
+    add_subdirectory(
+        "${WEDNESDAY_DILIGENT_VENDOR}/DiligentSamples/ThirdParty/glfw"
+        "${CMAKE_CURRENT_BINARY_DIR}/glfw"
+        EXCLUDE_FROM_ALL)
+
+    add_library(wednesday_renderer src/rendering/Renderer.cpp)
+    target_include_directories(wednesday_renderer
+        PUBLIC include
+        PRIVATE "${WEDNESDAY_DILIGENT_VENDOR}/DiligentCore")
+    target_compile_features(wednesday_renderer PUBLIC cxx_std_20)
+    target_compile_definitions(wednesday_renderer PRIVATE ENGINE_DLL=0)
+    target_link_libraries(wednesday_renderer PRIVATE glfw)
+    if(WIN32)
+        target_link_libraries(wednesday_renderer PRIVATE
+            Diligent-GraphicsEngineD3D12-static
+            Diligent-GraphicsEngineVk-static)
+    else()
+        target_link_libraries(wednesday_renderer PRIVATE
+            Diligent-GraphicsEngineVk-static)
+    endif()
+    set_target_properties(wednesday_renderer PROPERTIES CXX_EXTENSIONS OFF)
+endif()
+
 add_library(wednesday_math INTERFACE)
 target_include_directories(wednesday_math INTERFACE include)
 target_compile_features(wednesday_math INTERFACE cxx_std_20)
@@ -26,12 +91,17 @@ add_library(wednesday_core
     src/core/Memory.cpp
     src/core/WorkerPool.cpp
     src/assets/AssetPipeline.cpp
+    src/assets/GltfStaticSceneImporter.cpp
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
     src/scene/SceneHost.cpp
     src/scene/World.cpp
 )
 target_include_directories(wednesday_core PUBLIC include include/wednesday)
+target_include_directories(wednesday_core PRIVATE
+    "${WEDNESDAY_TINYGLTF_INCLUDE}"
+    "${WEDNESDAY_STB_INCLUDE}"
+    "${WEDNESDAY_JSON_INCLUDE}")
 target_compile_features(wednesday_core PUBLIC cxx_std_20)
 target_link_libraries(wednesday_core PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
@@ -40,6 +110,7 @@ add_executable(wednesday
     tools/cli/main.cpp
     tests/CoreTests.cpp
     tests/AssetPipelineTests.cpp
+    tests/GltfImporterTests.cpp
     tests/MathTests.cpp
     tests/MemoryTests.cpp
     tests/SceneHostTests.cpp
@@ -52,18 +123,40 @@ target_link_libraries(wednesday PRIVATE wednesday_core wednesday_math)
 target_include_directories(wednesday PRIVATE tests)
 target_compile_features(wednesday PRIVATE cxx_std_20)
 target_compile_definitions(wednesday PRIVATE WEDNESDAY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(wednesday PRIVATE
+    WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(WEDNESDAY_BUILD_RENDERER)
+    target_link_libraries(wednesday PRIVATE wednesday_renderer)
+    target_compile_definitions(wednesday PRIVATE WEDNESDAY_WITH_RENDERER=1)
+endif()
 set_target_properties(wednesday PROPERTIES CXX_EXTENSIONS OFF)
 
 if(MSVC)
     target_compile_options(wednesday_core PRIVATE /W4 /permissive-)
     target_compile_options(wednesday PRIVATE /W4 /permissive-)
+    if(WEDNESDAY_BUILD_RENDERER)
+        target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
+    endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(wednesday PRIVATE -Wall -Wextra -Wpedantic)
+    if(WEDNESDAY_BUILD_RENDERER)
+        target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
 endif()
 
 if(BUILD_TESTING)
     add_test(NAME wednesday-cli-tests COMMAND wednesday test)
+    add_test(
+        NAME wednesday-import-static-gltf
+        COMMAND wednesday import
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.gltf"
+            --workers 1)
+    add_test(
+        NAME wednesday-import-static-glb
+        COMMAND wednesday import
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.glb"
+            --workers 1)
     add_test(NAME wednesday-world-tests COMMAND wednesday test --suite world --workers 1)
     add_test(
         NAME wednesday-validate-fixture

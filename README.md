@@ -11,11 +11,12 @@ platform-specific code will be isolated behind interfaces.
 
 Phases 1 and 2 are complete. The headless core includes isolated math
 primitives, a handle-based scene hierarchy with serial lifecycle callbacks,
-deferred scene replacement, and versioned project/scene JSON. Phase 3 is in
-progress: the new engine now has a CPU-only asynchronous static-scene asset
-pipeline core, an injectable importer boundary, and a legacy-facing memory
-compatibility layer. No production glTF importer or renderer upload path is
-included yet. See
+deferred scene replacement, and versioned project/scene JSON. Phase 3's
+CPU-only asynchronous static-scene pipeline, memory compatibility layer, and
+bounded glTF/GLB importer are implemented. The importer supports static
+triangle geometry, node transforms, basic metallic-roughness materials, and
+decoded images; it rejects unsupported animation, skinning, morph, and
+required-extension features explicitly. See
 [`docs/PHASE_2_PLAN.md`](docs/PHASE_2_PLAN.md) for design decisions and the
 legacy-core compatibility gate. The main engine namespace is `Wesd`; the
 project, targets, executable, and include path remain Wednesday-branded.
@@ -24,10 +25,11 @@ Phase 3's asset-pipeline scope is in
 resource-handle lifetime, cancellation model, and CLI output are confirmed.
 Implementation decisions and verification coverage are recorded in
 [`docs/PHASE_3_IMPLEMENTATION_DESIGN.md`](docs/PHASE_3_IMPLEMENTATION_DESIGN.md).
-The proposed DiligentCore-based rendering vertical slice is documented in
-[`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md). Phase 4 is planning only; the
-DiligentEngine checkout under `vendor/` has not yet been registered as a
-reproducibly pinned project dependency.
+Phase 4 has started with an opt-in DiligentCore/GLFW target and a bounded
+windowed clear-frame CLI smoke. It does not yet draw meshes or import assets
+into the renderer. The architecture and current implementation slice are
+documented in [`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md) and
+[`docs/PHASE_4_IMPLEMENTATION_DESIGN.md`](docs/PHASE_4_IMPLEMENTATION_DESIGN.md).
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
@@ -38,6 +40,7 @@ copied.
 Configure, build, and test with:
 
 ```powershell
+git submodule update --init --recursive
 cmake -S . -B build -A x64
 cmake --build build --config Debug --parallel
 ctest --test-dir build -C Debug --output-on-failure
@@ -45,11 +48,18 @@ ctest --test-dir build -C Debug --output-on-failure
 .\build\Debug\wednesday.exe test --suite scheduler --workers 1
 .\build\Debug\wednesday.exe test --suite memory --workers 1
 .\build\Debug\wednesday.exe test --suite assets --workers 1
+.\build\Debug\wednesday.exe test --suite importer --workers 1
+.\build\Debug\wednesday.exe import .\tests\fixtures\static_triangle.glb --workers 1
 .\build\Debug\wednesday.exe validate .\tests\fixtures\minimal.wproj.json
 .\build\Debug\wednesday.exe inspect .\tests\fixtures\minimal.wscene.json
 ```
 
 In Visual Studio generators, use `--config Release` to build or test Release.
+To build the optional Diligent renderer on Windows, configure with
+`-DWEDNESDAY_BUILD_RENDERER=ON`, then run
+`.\build\Debug\wednesday.exe render --backend d3d12 --frames 3`. Use
+`--backend vulkan` to explicitly select Vulkan. These windowed smokes require a
+compatible graphics driver and display; ordinary tests do not.
 The versioned JSON serializers use `nlohmann/json` 3.11.3, fetched and
 SHA-256-pinned by CMake. New project and scene files use `.wproj.json` and
 `.wscene.json`; legacy `.wproj` and `.scene.json` files are not implicitly

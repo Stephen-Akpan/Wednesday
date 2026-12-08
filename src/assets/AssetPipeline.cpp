@@ -12,6 +12,16 @@
 
 namespace Wesd::assets
 {
+    AssetImportException::AssetImportException(AssetError p_error)
+        : std::runtime_error(p_error.message), m_error(std::move(p_error))
+    {
+    }
+
+    const AssetError& AssetImportException::error() const noexcept
+    {
+        return m_error;
+    }
+
     namespace
     {
         std::string lowercase_ascii(std::string p_value)
@@ -172,8 +182,10 @@ namespace Wesd::assets
                 }
                 if (!std::isfinite(material.metallic) ||
                     !std::isfinite(material.roughness) ||
+                    !std::isfinite(material.alpha_cutoff) ||
                     material.metallic < 0.0f || material.metallic > 1.0f ||
-                    material.roughness < 0.0f || material.roughness > 1.0f)
+                    material.roughness < 0.0f || material.roughness > 1.0f ||
+                    material.alpha_cutoff < 0.0f || material.alpha_cutoff > 1.0f)
                 {
                     return "material metallic/roughness values are invalid";
                 }
@@ -436,6 +448,11 @@ namespace Wesd::assets
         {
             importer_id = m_importer->identifier();
         }
+        catch (const AssetImportException& exception)
+        {
+            AssetKey invalid_key{ p_path, p_path.generic_string(), "unknown", {} };
+            return make_failed_handle(invalid_key, exception.error());
+        }
         catch (const std::exception& exception)
         {
             AssetKey invalid_key{ p_path, p_path.generic_string(), "unknown", {} };
@@ -458,6 +475,11 @@ namespace Wesd::assets
         {
             key = AssetKey::create(
                 p_path, std::move(importer_id), std::move(p_options_fingerprint));
+        }
+        catch (const AssetImportException& exception)
+        {
+            AssetKey invalid_key{ p_path, p_path.generic_string(), "unknown", {} };
+            return make_failed_handle(invalid_key, exception.error());
         }
         catch (const std::exception& exception)
         {
@@ -537,6 +559,10 @@ namespace Wesd::assets
                             completion.asset =
                                 std::make_shared<const CpuStaticScene>(std::move(result));
                         }
+                    }
+                    catch (const AssetImportException& exception)
+                    {
+                        completion.error = exception.error();
                     }
                     catch (const std::exception& exception)
                     {
