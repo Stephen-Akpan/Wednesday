@@ -230,6 +230,22 @@ if(BUILD_TESTING)
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
+                NAME wednesday-benchmark-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    --backend ${backend}
+                    --frames 40
+                    --workers 1
+                    --benchmark
+                    --warmup-frames 10)
+            set_tests_properties(
+                wednesday-benchmark-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;benchmark;${backend}"
+                    PASS_REGULAR_EXPRESSION "Benchmark indexed draws: 30"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
                 NAME wednesday-sandbox-${backend}-integration
                 COMMAND wednesday_renderer_sandbox
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"

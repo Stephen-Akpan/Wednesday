@@ -311,3 +311,50 @@ data.
 - Pixel-level readback has not been added, so the GPU tests do not assert the
   exact sampled color or alpha-mask pixels. Interactive camera controls also
   still need a manual check.
+
+## Repeatable renderer benchmark metrics
+
+### Public API and dependencies
+
+- Add an opt-in warm-up count to bounded scene rendering and return an
+  engine-owned benchmark result. Existing render and sandbox calls remain
+  unchanged unless benchmarking is explicitly requested.
+- Count measured frames, prepared batches, indexed draws, and submitted
+  instances. Accumulate CPU scene-preparation time and CPU frame-submission
+  time; stop submission timing immediately before `Present` so VSync does not
+  dominate the number.
+- Report initial vertex/index geometry payload, RGBA texture payload (including
+  the renderer's white fallback texture), and per-measured-frame instance
+  payload separately. These describe CPU data passed to Diligent, not internal
+  driver staging or GPU memory residency.
+- Require a static scene, an explicit bounded frame count with at least one
+  frame after warm-up, and no resize probe. Keep renderer/GPU measurements out
+  of the default headless test suite.
+
+### Ownership, threading, and lifetime
+
+- Metrics are accumulated synchronously on the renderer owner thread around
+  existing preparation, upload, and draw work; they add no worker activity,
+  resource ownership, or serialization state.
+- Warm-up frames execute normally and contribute to the existing overall
+  renderer counters, but not to measured draw/instance totals, instance upload
+  bytes, or average CPU submission time.
+
+### Serialization impact
+
+No scene or project format changes. Benchmark options and results are
+transient CLI and renderer-run data.
+
+### Verification
+
+- Add opt-in backend-labelled benchmark integration tests using the two-
+  primitive fixture, asserting measured-frame draw totals after warm-up.
+- Run the benchmark manually with a larger representative glTF/GLB scene on
+  D3D12 and Vulkan when available. Record asset, build, backend, and GPU/driver
+  with results; do not make a performance claim from the test fixture.
+
+### Verification result
+
+- Debug and Release benchmark GPU integrations pass on D3D12 and Vulkan. A
+  representative large-scene baseline and pixel-level output verification
+  remain outstanding.

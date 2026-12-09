@@ -346,6 +346,7 @@ void main(in PSInput Input, out PSOutput Output)
         bool create_srgb_texture(Diligent::IRenderDevice* p_device,
                                  const assets::CpuImage& p_image, const char* p_name,
                                  Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
+                                 std::uint64_t& r_upload_bytes,
                                  std::string& r_diagnostic)
         {
             const std::uint64_t pixel_count =
@@ -407,6 +408,7 @@ void main(in PSInput Input, out PSOutput Output)
                                "'.";
                 return false;
             }
+            r_upload_bytes += pixel_count * 4;
             return true;
         }
 
@@ -534,6 +536,7 @@ void main(in PSInput Input, out PSOutput Output)
                                         const assets::CpuStaticScene& p_scene,
                                         const RenderSceneData& p_render_data,
                                         SceneGpuResources& r_resources,
+                                        std::uint64_t& r_texture_upload_bytes,
                                         std::string& r_diagnostic)
         {
             r_resources.images.resize(p_scene.images.size());
@@ -569,7 +572,8 @@ void main(in PSInput Input, out PSOutput Output)
             white_image.channels = 4;
             white_image.pixels.assign(white_pixel.begin(), white_pixel.end());
             if (!create_srgb_texture(p_device, white_image, "Wednesday white texture",
-                                     r_resources.white_texture, r_diagnostic))
+                                     r_resources.white_texture, r_texture_upload_bytes,
+                                     r_diagnostic))
             {
                 return false;
             }
@@ -580,7 +584,8 @@ void main(in PSInput Input, out PSOutput Output)
                                          p_scene.images[image_index].name.empty()
                                              ? "Wednesday scene texture"
                                              : p_scene.images[image_index].name.c_str(),
-                                         r_resources.images[image_index], r_diagnostic))
+                                         r_resources.images[image_index], r_texture_upload_bytes,
+                                         r_diagnostic))
                 {
                     return false;
                 }
@@ -696,6 +701,18 @@ void main(in PSInput Input, out PSOutput Output)
                     "valid window size.";
                 return result;
             }
+            if (p_options.benchmark_warmup_frames &&
+                (p_scene == nullptr ||
+                 *p_options.benchmark_warmup_frames >= p_options.frame_count ||
+                 p_options.resize_probe.has_value()))
+            {
+                result.diagnostic =
+                    "Benchmarking requires a scene, at least one measured frame, and no resize "
+                    "probe.";
+                return result;
+            }
+            if (p_options.benchmark_warmup_frames)
+                result.benchmark.emplace();
 
 #if !defined(_WIN32) && !defined(__linux__)
             (void)p_options;
@@ -840,6 +857,7 @@ void main(in PSInput Input, out PSOutput Output)
             Diligent::RefCntAutoPtr<Diligent::IBuffer> index_buffer;
             Diligent::RefCntAutoPtr<Diligent::IBuffer> instance_buffer;
             SceneGpuResources scene_gpu_resources;
+            std::uint64_t ignored_texture_upload_bytes = 0;
             std::vector<RenderBatch> scene_batches;
             std::vector<RenderInstance> scene_instances;
             std::uint32_t prepared_width = 0;
@@ -960,8 +978,18 @@ void main(in PSInput Input, out PSOutput Output)
                     (scene_data_dirty || prepared_width != static_cast<std::uint32_t>(width) ||
                      prepared_height != static_cast<std::uint32_t>(height)))
                 {
+                    const auto preparation_start = std::chrono::steady_clock::now();
                     const RenderScenePreparation prepared = prepare_static_scene(
                         *p_scene, static_cast<float>(width) / static_cast<float>(height), view);
+                    if (result.benchmark)
+                    {
+                        const auto preparation_end = std::chrono::steady_clock::now();
+                        result.benchmark->scene_preparation_microseconds +=
+                            static_cast<std::uint64_t>(
+                                std::chrono::duration_cast<std::chrono::microseconds>(
+                                    preparation_end - preparation_start)
+                                    .count());
+                    }
                     if (!prepared.succeeded())
                     {
                         context->Flush();
@@ -1007,12 +1035,22 @@ void main(in PSInput Input, out PSOutput Output)
                         }
                         if (!create_scene_gpu_resources(device, scene_pipeline, *p_scene,
                                                         *prepared.data, scene_gpu_resources,
+                                                        result.benchmark
+                                                            ? result.benchmark->texture_upload_bytes
+                                                            : ignored_texture_upload_bytes,
                                                         result.diagnostic))
                         {
                             context->Flush();
                             return result;
                         }
                         scene_batches = prepared.data->batches;
+                        if (result.benchmark)
+                        {
+                            result.benchmark->batch_count = scene_batches.size();
+                            result.benchmark->geometry_upload_bytes =
+                                prepared.data->vertices.size() * sizeof(RenderVertex) +
+                                prepared.data->indices.size() * sizeof(std::uint32_t);
+                        }
                     }
                     else if (prepared.data->batches.size() != scene_batches.size() ||
                              prepared.data->vertices.size() * sizeof(RenderVertex) >
@@ -1042,6 +1080,12 @@ void main(in PSInput Input, out PSOutput Output)
                     continue;
                 }
 
+                const bool benchmark_frame =
+                    result.benchmark &&
+                    result.frames_rendered >= *p_options.benchmark_warmup_frames;
+                const auto submission_start =
+                    benchmark_frame ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point{};
                 if (p_scene != nullptr &&
                     !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
                                                     result.diagnostic))
@@ -1054,6 +1098,8 @@ void main(in PSInput Input, out PSOutput Output)
                 Diligent::ITextureView* back_buffer = swap_chain->GetCurrentBackBufferRTV();
                 Diligent::ITextureView* depth_buffer =
                     p_scene == nullptr ? nullptr : swap_chain->GetDepthBufferDSV();
+                std::size_t frame_indexed_draws = 0;
+                std::size_t frame_instances_submitted = 0;
                 context->SetRenderTargets(1, &back_buffer, depth_buffer,
                                           Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
                 context->ClearRenderTarget(back_buffer, clear_color,
@@ -1090,7 +1136,23 @@ void main(in PSInput Input, out PSOutput Output)
                         context->DrawIndexed(draw);
                         ++result.indexed_draws;
                         result.instances_submitted += batch.instance_count;
+                        ++frame_indexed_draws;
+                        frame_instances_submitted += batch.instance_count;
                     }
+                }
+                if (benchmark_frame)
+                {
+                    const auto submission_end = std::chrono::steady_clock::now();
+                    result.benchmark->cpu_submission_microseconds +=
+                        static_cast<std::uint64_t>(
+                            std::chrono::duration_cast<std::chrono::microseconds>(
+                                submission_end - submission_start)
+                                .count());
+                    ++result.benchmark->frames_measured;
+                    result.benchmark->indexed_draws += frame_indexed_draws;
+                    result.benchmark->instances_submitted += frame_instances_submitted;
+                    result.benchmark->instance_upload_bytes +=
+                        scene_instances.size() * sizeof(RenderInstance);
                 }
                 swap_chain->Present(1);
                 ++result.frames_rendered;
@@ -1125,6 +1187,13 @@ void main(in PSInput Input, out PSOutput Output)
             if (p_options.resize_probe && !result.resize_observed)
             {
                 result.diagnostic = "The requested framebuffer resize was not observed.";
+                return result;
+            }
+            if (result.benchmark &&
+                result.benchmark->frames_measured !=
+                    p_options.frame_count - *p_options.benchmark_warmup_frames)
+            {
+                result.diagnostic = "The renderer did not complete all requested benchmark frames.";
                 return result;
             }
             result.status = RendererStatus::Succeeded;

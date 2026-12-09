@@ -28,6 +28,8 @@ and its games is not a goal.
   primitives that share a node-instance sequence.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
+- **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
+  instance counts, CPU preparation/submission time, and scene upload payloads.
 
 The renderer currently uses an **unlit base-color** material path. Metallic-
 roughness lighting, alpha blending, animation, skinning, shadows, and editor
@@ -103,6 +105,22 @@ Arrow keys orbit the view, `-` and `=` zoom, and Escape closes the window.
 GLFW events are translated into the engine input API before the controls read
 input state.
 
+Run a repeatable, bounded renderer benchmark against a scene:
+
+```powershell
+C:\wednesday-render-build\Debug\wednesday.exe render `
+  .\tests\fixtures\static_two_primitives.gltf `
+  --backend d3d12 --frames 120 --workers 1 `
+  --benchmark --warmup-frames 20
+```
+
+The frame count includes warm-up frames. Benchmark CPU submission time excludes
+`Present` (and therefore VSync waiting); upload payloads report scene geometry,
+texture, and measured per-frame instance data, not driver staging overhead.
+Record the asset, backend, build configuration, and GPU/driver alongside results
+when comparing runs. The small test fixture validates the output format, not a
+performance baseline.
+
 ## Design and roadmap
 
 The renderer is optional: the engine core and ordinary test suite do not
@@ -126,4 +144,6 @@ Recent Windows x64 verification includes Debug and Release headless builds,
 the complete CTest suite, and bounded D3D12/Vulkan render and sandbox tests.
 The GPU tests verify startup, one draw for compatible primitives, resize, and
 clean shutdown; they do not yet check rendered pixels or performance
-benchmarks. Manual interactive input checks also remain to be done.
+baselines. The opt-in benchmark reports measurements but no representative
+performance baseline has been collected. Manual interactive input checks also
+remain to be done.

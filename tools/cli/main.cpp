@@ -16,6 +16,7 @@
 #include <climits>
 #include <cstddef>
 #include <filesystem>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -44,7 +45,8 @@ namespace
             << "  wednesday test [--suite all|core|input|math|memory|assets|importer|render-data|world|serialization|scheduler] [--workers N|auto]\n"
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
             << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan "
-            << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT]\n"
+            << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT] "
+            << "[--benchmark [--warmup-frames N]]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
@@ -83,6 +85,18 @@ namespace
         const char* end = begin + p_value.size();
         const auto result = std::from_chars(begin, end, parsed);
         if (result.ec != std::errc{} || result.ptr != end || parsed == 0)
+            return false;
+        r_count = parsed;
+        return true;
+    }
+
+    bool parse_nonnegative_count(std::string_view p_value, std::size_t& r_count)
+    {
+        std::size_t parsed = 0;
+        const char* begin = p_value.data();
+        const char* end = begin + p_value.size();
+        const auto result = std::from_chars(begin, end, parsed);
+        if (result.ec != std::errc{} || result.ptr != end)
             return false;
         r_count = parsed;
         return true;
@@ -334,7 +348,10 @@ namespace
         bool workers_seen = false;
         bool resize_after_seen = false;
         bool resize_to_seen = false;
+        bool benchmark_seen = false;
+        bool benchmark_warmup_seen = false;
         std::size_t resize_after_frame = 0;
+        std::size_t benchmark_warmup_frames = 10;
         std::uint32_t resize_width = 0;
         std::uint32_t resize_height = 0;
         for (int index = option_start; index < argc; ++index)
@@ -384,11 +401,23 @@ namespace
                 ++index;
                 resize_to_seen = true;
             }
+            else if (argument == "--benchmark" && !benchmark_seen)
+            {
+                benchmark_seen = true;
+            }
+            else if (argument == "--warmup-frames" && !benchmark_warmup_seen &&
+                index + 1 < argc &&
+                parse_nonnegative_count(argv[index + 1], benchmark_warmup_frames))
+            {
+                ++index;
+                benchmark_warmup_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid render option; use --backend d3d12|vulkan "
                     << "with optional --frames N, --workers N|auto, and the paired "
-                    << "--resize-after N --resize-to WIDTHxHEIGHT options.\n";
+                    << "--resize-after N --resize-to WIDTHxHEIGHT options; benchmarking "
+                    << "uses --benchmark and optionally --warmup-frames N.\n";
                 return usage_error;
             }
         }
@@ -416,6 +445,30 @@ namespace
                 resize_width,
                 resize_height
             };
+        }
+        if (benchmark_warmup_seen && !benchmark_seen)
+        {
+            std::cerr << "--warmup-frames requires --benchmark.\n";
+            return usage_error;
+        }
+        if (benchmark_seen)
+        {
+            if (asset_path.empty() || !frames_seen)
+            {
+                std::cerr << "Benchmarking requires a scene asset and an explicit --frames count.\n";
+                return usage_error;
+            }
+            if (benchmark_warmup_frames >= options.frame_count)
+            {
+                std::cerr << "--warmup-frames must be less than the requested --frames count.\n";
+                return usage_error;
+            }
+            if (resize_after_seen)
+            {
+                std::cerr << "Benchmarking cannot be combined with a resize probe.\n";
+                return usage_error;
+            }
+            options.benchmark_warmup_frames = benchmark_warmup_frames;
         }
 
         std::optional<ImportedStaticScene> imported;
@@ -453,6 +506,29 @@ namespace
             << "Frames rendered: " << result.frames_rendered << '\n'
             << "Indexed draws: " << result.indexed_draws << '\n'
             << "Instances submitted: " << result.instances_submitted << '\n';
+        if (result.benchmark)
+        {
+            const double average_submission_microseconds =
+                static_cast<double>(result.benchmark->cpu_submission_microseconds) /
+                static_cast<double>(result.benchmark->frames_measured);
+            std::cout << "Benchmark frames: " << result.benchmark->frames_measured << '\n'
+                << "Benchmark batches: " << result.benchmark->batch_count << '\n'
+                << "Benchmark indexed draws: " << result.benchmark->indexed_draws << '\n'
+                << "Benchmark instances submitted: "
+                << result.benchmark->instances_submitted << '\n'
+                << "Scene preparation: "
+                << result.benchmark->scene_preparation_microseconds << " us\n"
+                << std::fixed << std::setprecision(3)
+                << "CPU submission: " << result.benchmark->cpu_submission_microseconds
+                << " us total, " << average_submission_microseconds
+                << " us/frame average (excludes Present)\n"
+                << "Geometry upload payload: "
+                << result.benchmark->geometry_upload_bytes << " bytes\n"
+                << "Texture upload payload: "
+                << result.benchmark->texture_upload_bytes << " bytes\n"
+                << "Instance upload payload: "
+                << result.benchmark->instance_upload_bytes << " bytes\n";
+        }
         if (options.resize_probe)
             std::cout << "Resize observed: " << (result.resize_observed ? "yes" : "no") << '\n';
         if (imported)

@@ -172,17 +172,22 @@ combined into one indexed instanced draw with per-instance transforms.
 Distinct primitives now share one indexed draw when their material and
 ordered scene-node instance sequence match. A two-primitive textured glTF
 fixture verifies the reduction to one draw per frame on both backends.
-Broader cross-node batching, representative performance benchmarks, and
-pixel-level visual equivalence checks remain open.
+An opt-in `wednesday render --benchmark` mode now reports warm-up-excluded
+draw/instance counts and CPU submission timing, plus geometry, texture, and
+instance upload payload sizes. Backend-labelled GPU tests validate the reported
+draw totals. Broader cross-node batching, representative baseline measurements,
+and pixel-level visual equivalence checks remain open.
 
 Headless CTest passes 11/11 in Debug and Release, and all four bounded
-D3D12/Vulkan render and sandbox integrations pass in both configurations.
+D3D12/Vulkan render and sandbox integrations pass in both configurations;
+separate benchmark integrations validate the new metrics.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
 
 **Exit gate:** representative repeated and compatible primitive workloads
-reduce draw submissions without changing output, backed by measured
-submission/upload benchmarks and pixel-level or equivalent visual checks.
+reduce draw submissions without changing output, backed by measurements on
+larger scenes and pixel-level or equivalent visual checks. Record hardware and
+asset details before treating benchmark output as a performance baseline.
 
 ### 4. Add lighting and shadows
 
@@ -219,12 +224,15 @@ logic in scene traversal.
   batch formation, instance data, and light-list preparation.
 - Keep GPU tests separately labelled and capability-gated. Test device and
   swap-chain creation, bounded frames, imported fixtures, resize, and clean
-  shutdown; include the sandbox client’s bounded startup path and surface
-  logs and clear skip reasons.
+  shutdown; include benchmark-metric checks and the sandbox client’s bounded
+  startup path, and surface logs and clear skip reasons.
 - Provide CLI workflows to render a named fixture/asset with an explicit
   backend and bounded frame count, and to run repeatable rendering benchmarks.
   CLI failures must return non-zero and identify import, device, pipeline,
   resource, or presentation failures.
+- Benchmark runs require a scene, explicit total frame count, and at least one
+  measured frame after warm-up; the timing window excludes `Present`, while
+  upload payload categories are reported separately.
 - Verify Debug and Release headless builds/tests. Verify the optional
   renderer in both configurations where practical. Run D3D12 on Windows and
   Vulkan wherever a compatible loader, device, and display are available.

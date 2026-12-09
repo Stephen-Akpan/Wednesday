@@ -42,6 +42,7 @@ namespace Wesd::rendering
         std::uint32_t width = 1280;
         std::uint32_t height = 720;
         std::optional<WindowResizeProbe> resize_probe;
+        std::optional<std::size_t> benchmark_warmup_frames;
     };
 
     struct InteractiveSceneOptions
@@ -50,6 +51,19 @@ namespace Wesd::rendering
         std::uint32_t width = 1280;
         std::uint32_t height = 720;
         std::optional<std::size_t> frame_limit;
+    };
+
+    struct RendererBenchmark
+    {
+        std::size_t frames_measured = 0;
+        std::size_t batch_count = 0;
+        std::size_t indexed_draws = 0;
+        std::size_t instances_submitted = 0;
+        std::uint64_t scene_preparation_microseconds = 0;
+        std::uint64_t cpu_submission_microseconds = 0;
+        std::uint64_t geometry_upload_bytes = 0;
+        std::uint64_t texture_upload_bytes = 0;
+        std::uint64_t instance_upload_bytes = 0;
     };
 
     struct RendererResult
@@ -61,6 +75,7 @@ namespace Wesd::rendering
         bool resize_observed = false;
         std::string diagnostic;
         std::vector<std::string> warnings;
+        std::optional<RendererBenchmark> benchmark;
     };
 
     RendererResult run_clear_frames(const ClearFrameOptions& p_options);
