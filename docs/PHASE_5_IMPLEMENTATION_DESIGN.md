@@ -49,9 +49,10 @@ transient CLI/integration-test controls and are not serialized.
 - Confirm each GPU test renders the imported fixture, observes the requested
   resize, completes its bounded run, and exits cleanly. In an unavailable
   environment, CTest must report a skip with the renderer diagnostic.
-- Run the optional renderer in Release configuration when build capacity
-  permits; the Phase 4 static-mesh Release check remains a separate carry-over
-  until verified.
+- Build the optional renderer in both Debug and Release configurations, then
+  run the opt-in D3D12/Vulkan integration tests. Record a separate pixel-level
+  content check if one is added; successful draw submission alone does not
+  prove the sampled material output is correct.
 
 ## Immutable scene submission and GPU resource validation
 
@@ -89,9 +90,9 @@ data only.
 - Add CPU tests for valid data and malformed indices, topology, positions,
   colors, and empty payloads.
 - Run headless CTest and the opt-in Debug D3D12/Vulkan integration tests.
-- Retry the optional-renderer Release build when disk capacity permits. The
-  previous serial attempt exhausted the C: drive while compiling Diligent's
-  Vulkan backend.
+- Build the optional renderer in Debug and Release and run the labelled GPU
+  integration tests on available backends. Keep pixel-level output validation
+  separate from draw-submission checks.
 
 ## Realtime renderer sandbox client
 
@@ -140,15 +141,16 @@ and view controls are transient client settings.
 
 ### Verification result
 
-- The headless MinGW Debug build and CTest suite passed 10/10, including the
-  render-view preparation tests.
-- MSVC compile-only checks passed for the renderer, sandbox client, and CPU
-  render-data test translation units.
-- CMake registers the existing D3D12/Vulkan render tests and the bounded
-  sandbox tests. They were not run for this slice: the full optional Debug
-  build previously failed while linking `wednesday_core.lib` because the
-  drive ran out of space. The new dynamic-buffer path and interactive
-  controls therefore still need GPU/runtime verification.
+- MSVC Debug and Release builds completed for the optional renderer and
+  sandbox client. Headless CTest passed 10/10, and all four bounded graphics
+  tests passed in each configuration across D3D12 and Vulkan.
+- The first GPU run exposed that the dynamic instance buffer was only mapped
+  when the view changed. Since Diligent discards dynamic buffer contents at
+  each frame boundary, the renderer now uploads instance transforms before
+  every scene draw; both backends pass after the fix.
+- The bounded tests verify backend startup, imported-scene drawing, resize,
+  and sandbox startup/shutdown. Interactive controls and pixel-level material
+  output have not been manually verified.
 
 ## Base-color materials, textures, and repeated-mesh instancing
 
@@ -199,11 +201,10 @@ data.
 
 ### Verification result
 
-- The MSVC Debug headless build completed and all 10 CTest tests passed,
-  including the embedded-texture sampler import and repeated-mesh render-data
-  tests.
-- MSVC compile-only checks passed for the renderer, sandbox client, importer,
-  render-data preparation, and their focused tests.
-- The optional renderer was configured successfully, but not linked or run.
-  Texture sampling, alpha masking, and Diligent instancing still require
-  bounded GPU verification on D3D12 and Vulkan.
+- MSVC Debug and Release optional-renderer builds completed. Headless CTest
+  passed 10/10 in each configuration; all four bounded graphics tests passed
+  for each configuration across D3D12 and Vulkan, exercising the embedded
+  texture, indexed instancing, resize, and sandbox startup/shutdown paths.
+- Pixel-level readback has not been added, so the GPU tests do not assert the
+  exact sampled color or alpha-mask pixels. Interactive camera controls also
+  still need a manual check.

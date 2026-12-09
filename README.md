@@ -34,10 +34,11 @@ lighting, and alpha modes are deferred. The architecture and current
 implementation slice are documented in
 [`docs/PHASE_4_PLAN.md`](docs/PHASE_4_PLAN.md) and
 [`docs/PHASE_4_IMPLEMENTATION_DESIGN.md`](docs/PHASE_4_IMPLEMENTATION_DESIGN.md).
-Opt-in backend-labelled GPU tests now exercise imported-mesh drawing and
-resize; both D3D12 and Vulkan pass locally in Debug. The optional renderer's
-Release build and pixel-level output verification remain open Phase 4
-carry-overs in [`docs/PHASE_5_PLAN.md`](docs/PHASE_5_PLAN.md). Phase 5
+Opt-in backend-labelled GPU tests exercise imported textured-scene drawing,
+instancing, resize, and sandbox startup; all four D3D12/Vulkan integrations
+pass locally in both Debug and Release. The optional renderer also builds in
+both configurations. Pixel-level output verification remains open in
+[`docs/PHASE_5_PLAN.md`](docs/PHASE_5_PLAN.md). Phase 5
 prioritizes material and resource contracts, batching/instancing,
 lighting/shadows, and a need-driven render graph before physics and audio
 integration.
@@ -110,9 +111,10 @@ imported sampler filtering/address modes, supports alpha masking, and submits
 repeated references to one primitive as an instanced draw. Alpha blending,
 metallic-roughness lighting, merging distinct meshes by material,
 lighting/shadows, and need-driven render-graph evaluation remain future work.
-The optional renderer's full build and GPU run are pending; headless tests and
-compile-only checks pass, but the prior optional Debug build exhausted disk
-space while linking `wednesday_core.lib`.
+The optional renderer and sandbox build in Debug and Release. Headless CTest
+passes 10/10 and all four bounded GPU integrations pass on D3D12 and Vulkan in
+both configurations. These tests do not yet assert pixel-level material
+output; metallic-roughness lighting and alpha blending remain unsupported.
 The versioned JSON serializers use `nlohmann/json` 3.11.3, fetched and
 SHA-256-pinned by CMake. New project and scene files use `.wproj.json` and
 `.wscene.json`; legacy `.wproj` and `.scene.json` files are not implicitly

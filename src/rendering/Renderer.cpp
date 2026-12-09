@@ -768,7 +768,7 @@ void main(in PSInput Input, out PSOutput Output)
             Diligent::RefCntAutoPtr<Diligent::IBuffer> instance_buffer;
             SceneGpuResources scene_gpu_resources;
             std::vector<RenderBatch> scene_batches;
-            bool material_resources_ready = false;
+            std::vector<RenderInstance> scene_instances;
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
             bool scene_data_dirty = true;
@@ -939,7 +939,6 @@ void main(in PSInput Input, out PSOutput Output)
                             return result;
                         }
                         scene_batches = prepared.data->batches;
-                        material_resources_ready = true;
                     }
                     else if (prepared.data->batches.size() != scene_batches.size() ||
                              prepared.data->vertices.size() * sizeof(RenderVertex) >
@@ -955,13 +954,7 @@ void main(in PSInput Input, out PSOutput Output)
                             "the renderer run.";
                         return result;
                     }
-                    if (!material_resources_ready ||
-                        !update_dynamic_instance_buffer(
-                            context, instance_buffer, prepared.data->instances, result.diagnostic))
-                    {
-                        context->Flush();
-                        return result;
-                    }
+                    scene_instances = prepared.data->instances;
                     result.warnings = prepared.data->warnings;
                     prepared_width = static_cast<std::uint32_t>(width);
                     prepared_height = static_cast<std::uint32_t>(height);
@@ -973,6 +966,14 @@ void main(in PSInput Input, out PSOutput Output)
                     if (!result.resize_observed)
                         glfwWaitEventsTimeout(0.05);
                     continue;
+                }
+
+                if (p_scene != nullptr &&
+                    !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
+                                                    result.diagnostic))
+                {
+                    context->Flush();
+                    return result;
                 }
 
                 constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};

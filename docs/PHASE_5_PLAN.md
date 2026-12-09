@@ -2,18 +2,14 @@
 
 ## Status
 
-Implementation underway. The first Phase 5 slice added opt-in,
-backend-labelled GPU tests, a deterministic resize probe, explicit
-environment-unavailable reporting, and validation of prepared render data.
-D3D12 and Vulkan integration tests passed locally in Debug before the
-sandbox-client work. The interactive sandbox now uploads and samples glTF
-base-color textures and factors, supports sampler settings and alpha mask, and
-submits repeated primitive references as instanced indexed draws. Headless
-CTest passes 10/10, and changed renderer/client translation units compile with
-MSVC. The optional renderer has not been linked or GPU-tested for these
-features; a prior build exhausted disk space while linking
-`wednesday_core.lib`. The Release mesh-renderer build and pixel-level content
-verification remain open Phase 4 carry-over items.
+Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
+and Release. Headless CTest passes 10/10, and all four bounded graphics tests
+pass in each configuration on D3D12 and Vulkan. Those GPU tests exercise
+embedded-texture scene loading, indexed instancing, resize, and sandbox
+startup/shutdown. Their first run exposed a per-frame dynamic instance-buffer
+upload bug; the renderer now maps and uploads the buffer before every scene
+draw. Pixel-level material output and manual interactive controls remain
+unverified.
 
 ## Goal
 
@@ -37,16 +33,11 @@ integration tests for backend/device and swap-chain startup, bounded
 imported-scene drawing, resize, and shutdown. Tests remain outside the default
 headless CTest suite, and report environment unavailability as a CTest skip.
 
-The following items remain unverified or incomplete:
-
-- Run and record a Release build of the new static-mesh renderer path, in
-  addition to the already verified Debug build and headless tests. A serial
-  attempt exhausted the available C: drive space during Vulkan compilation;
-  retry when the build environment has more capacity.
-- Scene runs now require and report indexed-draw submission, but a draw call
-  does not prove visible pixels. Add a robust content check when practical
-  (for example, controlled readback); do not require fragile screenshot
-  matching.
+The Debug and Release optional-renderer builds and bounded D3D12/Vulkan
+integration tests are now verified locally. Scene runs require and report
+indexed-draw submission, but a draw call does not prove visible pixels. A
+controlled readback/content assertion remains desirable; avoid fragile
+screenshot matching.
 
 The D3D12 and Vulkan local smoke results are useful evidence, but do not replace
 repeatable GPU integration coverage. Textures, a full material model,
@@ -106,16 +97,16 @@ deferred by Phase 4 and are Phase 5 work, not Phase 4 defects.
 ### 0. Close Phase 4 verification gaps
 
 The labelled integration mode, deterministic resize exercise, and
-environment-unavailable skip reporting are implemented. The optional-renderer
-Release build was attempted serially but could not complete because the
-available C: drive space was exhausted while compiling Vulkan. Retry when
-build capacity permits; decide whether pixel-level output verification is
-practical without brittle screenshot comparison.
+environment-unavailable skip reporting are implemented. Optional-renderer
+Debug and Release builds completed, and all four bounded graphics tests passed
+for both D3D12 and Vulkan on the current Windows machine. Decide whether
+pixel-level output verification is practical without brittle screenshot
+comparison.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
-or an explicit recorded skip reason; optional-renderer Release build verified;
-headless CTest remains GPU-independent. A pixel-level content check remains
-desirable but is not a gate if it requires fragile capture matching.
+or an explicit recorded skip reason; optional-renderer Debug and Release builds
+verified; headless CTest remains GPU-independent. A pixel-level content check
+remains desirable but is not a gate if it requires fragile capture matching.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 
@@ -138,10 +129,9 @@ snapshot; resize and shutdown release or retain resources according to a
 documented lifetime rule.
 
 **Current status:** the sandbox client, interactive view controls, resize
-handling, and bounded GPU test registrations are implemented. CPU view tests
-pass in the headless suite. Full optional-renderer linking, GPU execution of
-the new dynamic-buffer path, and manual D3D12/Vulkan control checks remain
-unverified due to the build-space constraint.
+handling, and bounded GPU tests are implemented. CPU view tests pass, and
+optional-renderer Debug/Release builds plus bounded D3D12/Vulkan integration
+tests pass. Manual interactive control checks remain outstanding.
 
 ### 2. Implement the initial material system
 
@@ -153,8 +143,9 @@ Document unsupported inputs and color-space conversion.
 **Current status:** base-color factors and sRGB textures are uploaded and
 sampled; glTF min/mag filtering and U/V wrap modes are retained; opaque and
 alpha-mask rendering are implemented. Alpha blend and metallic-roughness
-lighting remain unsupported and are reported. Importer and CPU preparation
-tests pass; actual GPU output still needs runtime verification.
+lighting remain unsupported and are reported. Importer/CPU tests and bounded
+D3D12/Vulkan GPU integrations pass in Debug and Release. Pixel-level output
+verification remains outstanding.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
