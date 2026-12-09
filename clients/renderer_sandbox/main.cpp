@@ -122,11 +122,11 @@ namespace
         std::optional<Wesd::assets::AssetError> error;
     };
 
-    ImportedScene import_scene(const std::filesystem::path& p_path, std::size_t p_worker_count)
+    ImportedScene import_scene(Wesd::EngineContext& p_engine,
+                               const std::filesystem::path& p_path)
     {
-        Wesd::EngineContext engine({p_worker_count, 8}, std::cerr);
         auto importer = std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
-        Wesd::assets::AssetPipeline pipeline(engine.workers(), importer, 1);
+        Wesd::assets::AssetPipeline pipeline(p_engine.workers(), importer, 1);
         auto handle = pipeline.request_static_scene(p_path);
         ImportedScene result;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
@@ -164,7 +164,6 @@ namespace
         }
 
         pipeline.shutdown();
-        engine.shutdown();
         return result;
     }
 
@@ -194,7 +193,9 @@ int main(int argc, char** argv)
 
     try
     {
-        ImportedScene imported = import_scene(options.asset_path, options.worker_count);
+        Wesd::EngineContext engine({options.worker_count, 8}, std::cerr);
+        ImportedScene imported = import_scene(engine, options.asset_path);
+        engine.shutdown();
         if (!imported.scene)
         {
             if (imported.error)
@@ -220,7 +221,8 @@ int main(int argc, char** argv)
         else
             std::cout << "Controls: arrow keys orbit, -/= zoom, Escape closes.\n";
         const Wesd::rendering::RendererResult result =
-            Wesd::rendering::run_interactive_scene(*imported.scene, options.renderer);
+            Wesd::rendering::run_interactive_scene(*imported.scene, engine.input(),
+                                                   options.renderer);
         if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
             const bool unavailable =

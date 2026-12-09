@@ -41,7 +41,7 @@ namespace
             << "Usage:\n"
             << "  wednesday --help\n"
             << "  wednesday --version\n"
-            << "  wednesday test [--suite all|core|math|memory|assets|importer|render-data|world|serialization|scheduler] [--workers N|auto]\n"
+            << "  wednesday test [--suite all|core|input|math|memory|assets|importer|render-data|world|serialization|scheduler] [--workers N|auto]\n"
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
             << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan "
             << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT]\n"

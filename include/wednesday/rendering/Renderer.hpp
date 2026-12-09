@@ -1,5 +1,7 @@
 #pragma once
 
+#include "wednesday/core/input/InputBus.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -65,5 +67,6 @@ namespace Wesd::rendering
     RendererResult run_scene_frames(const assets::CpuStaticScene& p_scene,
                                     const ClearFrameOptions& p_options);
     RendererResult run_interactive_scene(const assets::CpuStaticScene& p_scene,
+                                         InputBus& p_input_bus,
                                          const InteractiveSceneOptions& p_options);
 } // namespace Wesd::rendering

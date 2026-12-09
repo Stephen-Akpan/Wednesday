@@ -11,6 +11,12 @@ upload bug; the renderer now maps and uploads the buffer before every scene
 draw. Pixel-level material output and manual interactive controls remain
 unverified.
 
+The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
+callbacks enqueue typed input events, and the renderer consumes held-key state
+after dispatching on the owner thread. The bus also supports key/button edge
+queries, mouse motion/scroll state, focus-loss release, and ordered event
+subscriptions; it has no serialization impact.
+
 ## Goal
 
 Grow the Phase 4 DiligentCore renderer into a reliable, measurable renderer
@@ -131,7 +137,9 @@ documented lifetime rule.
 **Current status:** the sandbox client, interactive view controls, resize
 handling, and bounded GPU tests are implemented. CPU view tests pass, and
 optional-renderer Debug/Release builds plus bounded D3D12/Vulkan integration
-tests pass. Manual interactive control checks remain outstanding.
+tests pass. An `EngineContext`-owned input bus now drives those controls;
+its six focused tests pass in Debug and Release. Manual interactive control
+checks remain outstanding.
 
 ### 2. Implement the initial material system
 

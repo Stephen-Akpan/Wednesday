@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wednesday/core/input/InputBus.hpp"
 #include "wednesday/core/Logger.hpp"
 #include "wednesday/core/WorkerPool.hpp"
 
@@ -28,10 +29,12 @@ namespace Wesd
 
         Logger& logger() noexcept;
         WorkerPool& workers() noexcept;
+        InputBus& input() noexcept;
 
     private:
         Logger m_logger;
         WorkerPool m_workers;
+        InputBus m_input;
         bool m_shutdown = false;
     };
 }

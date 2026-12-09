@@ -42,6 +42,11 @@ both configurations. Pixel-level output verification remains open in
 prioritizes material and resource contracts, batching/instancing,
 lighting/shadows, and a need-driven render graph before physics and audio
 integration.
+The renderer sandbox routes GLFW key, mouse, scroll, and focus events through
+an engine-owned `InputBus`; its typed event queue is thread-safe to post and
+dispatched on the owner thread. Run
+`.\build\Debug\wednesday.exe test --suite input --workers 1` for the focused
+input tests.
 
 The project uses CMake and CTest for the headless core and CLI. CMake was
 selected after both CMake/CTest and xmake passed disposable Windows x64
@@ -61,6 +66,7 @@ ctest --test-dir build -C Debug --output-on-failure
 .\build\Debug\wednesday.exe test --suite memory --workers 1
 .\build\Debug\wednesday.exe test --suite assets --workers 1
 .\build\Debug\wednesday.exe test --suite importer --workers 1
+.\build\Debug\wednesday.exe test --suite input --workers 1
 .\build\Debug\wednesday.exe import .\tests\fixtures\static_triangle.glb --workers 1
 .\build\Debug\wednesday.exe validate .\tests\fixtures\minimal.wproj.json
 .\build\Debug\wednesday.exe inspect .\tests\fixtures\minimal.wscene.json

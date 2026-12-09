@@ -52,6 +52,65 @@ namespace Wesd::rendering
 {
     namespace
     {
+        void input_key_callback(GLFWwindow* p_window, int p_key, int, int p_action, int)
+        {
+            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
+            if (input == nullptr || p_key == GLFW_KEY_UNKNOWN)
+                return;
+
+            InputAction action;
+            switch (p_action)
+            {
+            case GLFW_PRESS:
+            case GLFW_REPEAT:
+                action = InputAction::Press;
+                break;
+            case GLFW_RELEASE:
+                action = InputAction::Release;
+                break;
+            default:
+                return;
+            }
+            input->post(KeyInputEvent{static_cast<KeyCode>(p_key), action,
+                                      p_action == GLFW_REPEAT});
+        }
+
+        void input_mouse_button_callback(GLFWwindow* p_window, int p_button, int p_action, int)
+        {
+            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
+            if (input == nullptr || p_button < GLFW_MOUSE_BUTTON_1 ||
+                p_button > GLFW_MOUSE_BUTTON_LAST)
+                return;
+
+            if (p_action == GLFW_PRESS || p_action == GLFW_RELEASE)
+            {
+                input->post(MouseButtonInputEvent{
+                    static_cast<MouseButton>(p_button),
+                    p_action == GLFW_PRESS ? InputAction::Press : InputAction::Release});
+            }
+        }
+
+        void input_cursor_position_callback(GLFWwindow* p_window, double p_x, double p_y)
+        {
+            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
+            if (input != nullptr)
+                input->post(MouseMoveInputEvent{{p_x, p_y}});
+        }
+
+        void input_scroll_callback(GLFWwindow* p_window, double p_x_offset, double p_y_offset)
+        {
+            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
+            if (input != nullptr)
+                input->post(MouseScrollInputEvent{{p_x_offset, p_y_offset}});
+        }
+
+        void input_focus_callback(GLFWwindow* p_window, int p_focused)
+        {
+            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
+            if (input != nullptr)
+                input->post(FocusInputEvent{p_focused == GLFW_TRUE});
+        }
+
         class GlfwLifetime final
         {
           public:
@@ -601,9 +660,14 @@ void main(in PSInput Input, out PSOutput Output)
 
         RendererResult run_frames(const ClearFrameOptions& p_options,
                                   const assets::CpuStaticScene* p_scene, bool p_interactive = false,
-                                  bool p_frame_limited = false)
+                                  bool p_frame_limited = false, InputBus* p_input_bus = nullptr)
         {
             RendererResult result;
+            if (p_interactive && p_input_bus == nullptr)
+            {
+                result.diagnostic = "Interactive rendering requires an input bus.";
+                return result;
+            }
             if (p_options.backend != RendererBackend::D3D12 &&
                 p_options.backend != RendererBackend::Vulkan)
             {
@@ -664,6 +728,15 @@ void main(in PSInput Input, out PSOutput Output)
                 else if (code != GLFW_NO_ERROR)
                     result.diagnostic += " (error " + std::to_string(code) + ")";
                 return result;
+            }
+            if (p_interactive)
+            {
+                glfwSetWindowUserPointer(window.get(), p_input_bus);
+                glfwSetKeyCallback(window.get(), input_key_callback);
+                glfwSetMouseButtonCallback(window.get(), input_mouse_button_callback);
+                glfwSetCursorPosCallback(window.get(), input_cursor_position_callback);
+                glfwSetScrollCallback(window.get(), input_scroll_callback);
+                glfwSetWindowFocusCallback(window.get(), input_focus_callback);
             }
 
             Diligent::NativeWindow native_window{};
@@ -788,7 +861,8 @@ void main(in PSInput Input, out PSOutput Output)
                 glfwPollEvents();
                 if (p_interactive)
                 {
-                    if (glfwGetKey(window.get(), GLFW_KEY_ESCAPE) == GLFW_PRESS)
+                    p_input_bus->dispatch_pending();
+                    if (p_input_bus->is_key_down(KeyCode::Escape))
                     {
                         glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
                         break;
@@ -799,18 +873,18 @@ void main(in PSInput Input, out PSOutput Output)
                         std::chrono::duration<float>(now - previous_frame_time).count(), 0.1f);
                     previous_frame_time = now;
                     const float yaw_direction =
-                        (glfwGetKey(window.get(), GLFW_KEY_RIGHT) == GLFW_PRESS ? 1.0f : 0.0f) -
-                        (glfwGetKey(window.get(), GLFW_KEY_LEFT) == GLFW_PRESS ? 1.0f : 0.0f);
+                        (p_input_bus->is_key_down(KeyCode::Right) ? 1.0f : 0.0f) -
+                        (p_input_bus->is_key_down(KeyCode::Left) ? 1.0f : 0.0f);
                     const float pitch_direction =
-                        (glfwGetKey(window.get(), GLFW_KEY_UP) == GLFW_PRESS ? 1.0f : 0.0f) -
-                        (glfwGetKey(window.get(), GLFW_KEY_DOWN) == GLFW_PRESS ? 1.0f : 0.0f);
+                        (p_input_bus->is_key_down(KeyCode::Up) ? 1.0f : 0.0f) -
+                        (p_input_bus->is_key_down(KeyCode::Down) ? 1.0f : 0.0f);
                     const float zoom_direction =
-                        (glfwGetKey(window.get(), GLFW_KEY_MINUS) == GLFW_PRESS ||
-                                 glfwGetKey(window.get(), GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS
+                        (p_input_bus->is_key_down(KeyCode::Minus) ||
+                                 p_input_bus->is_key_down(KeyCode::KeypadSubtract)
                              ? 1.0f
                              : 0.0f) -
-                        (glfwGetKey(window.get(), GLFW_KEY_EQUAL) == GLFW_PRESS ||
-                                 glfwGetKey(window.get(), GLFW_KEY_KP_ADD) == GLFW_PRESS
+                        (p_input_bus->is_key_down(KeyCode::Equal) ||
+                                 p_input_bus->is_key_down(KeyCode::KeypadAdd)
                              ? 1.0f
                              : 0.0f);
                     if (yaw_direction != 0.0f || pitch_direction != 0.0f || zoom_direction != 0.0f)
@@ -1071,6 +1145,7 @@ void main(in PSInput Input, out PSOutput Output)
     }
 
     RendererResult run_interactive_scene(const assets::CpuStaticScene& p_scene,
+                                         InputBus& p_input_bus,
                                          const InteractiveSceneOptions& p_options)
     {
         if (p_options.frame_limit && *p_options.frame_limit == 0)
@@ -1085,6 +1160,7 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
-        return run_frames(frame_options, &p_scene, true, p_options.frame_limit.has_value());
+        return run_frames(frame_options, &p_scene, true, p_options.frame_limit.has_value(),
+                          &p_input_bus);
     }
 } // namespace Wesd::rendering

@@ -1,5 +1,58 @@
 # Phase 5 implementation slice design
 
+## Engine input bus foundation
+
+### Public API and dependencies
+
+- Add engine-owned key/mouse code enums and typed key, mouse-button, cursor,
+  scroll, and focus events. Keep GLFW and platform codes out of `wednesday_core`;
+  the renderer adapter translates GLFW callbacks into these events.
+- Add an `InputBus` owned by `EngineContext`. Producers may post events from
+  any thread; the engine owner thread dispatches the pending batch in order.
+- Provide ordered callback subscriptions with explicit subscription IDs, plus
+  down/pressed/released state queries and per-dispatch mouse/scroll deltas.
+  Subscription changes made by a callback apply to later events. Avoid the
+  legacy singleton, global callback names, and mutable handled flag.
+- Route renderer-sandbox keyboard controls through the bus so the new API is
+  exercised by the existing interactive client.
+
+### Ownership, threading, and lifetime
+
+- `InputBus` captures its owner thread when constructed. Posting is
+  thread-safe; dispatch, subscriptions, and state queries are owner-thread-only.
+- Dispatch snapshots the pending event count before invoking callbacks.
+  Events posted during dispatch are therefore delivered on the next call;
+  callbacks run without holding the producer-queue mutex. If a callback
+  throws, remaining queued events stay available for the next dispatch.
+- `EngineContext` owns the bus for its lifetime. GLFW callbacks only translate
+  and enqueue events; input state and renderer controls remain on the renderer
+  owner thread. No worker calls graphics APIs or reads mutable scene state.
+- Transient pressed/released edges and mouse/scroll deltas reset at each
+  dispatch; held keys/buttons persist. Losing focus releases all held inputs.
+
+### Serialization impact
+
+No scene or project format changes. Input events, subscriptions, and current
+input state are runtime-only.
+
+### Verification
+
+- Add headless tests for ordered dispatch, callback subscriptions, held and
+  transient key/button state, focus-loss release, mouse deltas, and events
+  posted from another thread.
+- Run the input suite and full headless CTest suite without graphics enabled.
+- Build the optional renderer and rerun bounded D3D12/Vulkan sandbox tests to
+  verify the GLFW-to-InputBus path remains independent of the core API.
+
+### Verification result
+
+- The input suite passed 6/6, and headless CTest passed 10/10 in both Debug
+  and Release.
+- The optional renderer and sandbox built in both configurations. All four
+  bounded D3D12/Vulkan integrations passed in Debug and Release.
+- Automated sandbox coverage confirms initialization and clean bounded
+  shutdown. Manual key, mouse, and focus interaction remains outstanding.
+
 ## Phase 4 graphics integration and resize probe
 
 ### Public API and dependencies

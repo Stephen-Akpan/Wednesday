@@ -9,6 +9,7 @@ namespace Wesd::tests
     void register_core_tests(std::vector<TestCase>& r_tests);
     void register_asset_pipeline_tests(std::vector<TestCase>& r_tests);
     void register_gltf_importer_tests(std::vector<TestCase>& r_tests);
+    void register_input_tests(std::vector<TestCase>& r_tests);
     void register_math_tests(std::vector<TestCase>& r_tests);
     void register_memory_tests(std::vector<TestCase>& r_tests);
     void register_render_scene_data_tests(std::vector<TestCase>& r_tests);
@@ -23,6 +24,7 @@ namespace Wesd::tests
         register_core_tests(tests);
         register_asset_pipeline_tests(tests);
         register_gltf_importer_tests(tests);
+        register_input_tests(tests);
         register_math_tests(tests);
         register_memory_tests(tests);
         register_render_scene_data_tests(tests);

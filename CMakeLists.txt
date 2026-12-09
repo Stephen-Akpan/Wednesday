@@ -97,6 +97,7 @@ target_compile_features(wednesday_math INTERFACE cxx_std_20)
 
 add_library(wednesday_core
     src/core/EngineContext.cpp
+    src/core/input/InputBus.cpp
     src/core/Logger.cpp
     src/core/Memory.cpp
     src/core/WorkerPool.cpp
@@ -125,6 +126,7 @@ add_executable(wednesday
     tests/CoreTests.cpp
     tests/AssetPipelineTests.cpp
     tests/GltfImporterTests.cpp
+    tests/InputTests.cpp
     tests/MathTests.cpp
     tests/MemoryTests.cpp
     tests/RenderSceneDataTests.cpp

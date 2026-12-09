@@ -38,4 +38,9 @@ namespace Wesd
     {
         return m_workers;
     }
+
+    InputBus& EngineContext::input() noexcept
+    {
+        return m_input;
+    }
 }
