@@ -20,9 +20,19 @@ namespace Wesd::rendering
         float orthographic_scale = 1.0f;
     };
 
+    struct SceneLighting
+    {
+        std::array<float, 3> ambient_color{0.05f, 0.05f, 0.05f};
+        std::array<float, 3> directional_direction{0.35f, 0.8f, 0.48f};
+        std::array<float, 3> directional_color{1.0f, 1.0f, 1.0f};
+        float directional_intensity = 2.0f;
+        bool shadows_enabled = true;
+    };
+
     struct RenderVertex
     {
         std::array<float, 3> position{};
+        std::array<float, 3> normal{};
         std::array<float, 2> tex_coord{};
     };
 
@@ -31,6 +41,12 @@ namespace Wesd::rendering
         std::array<float, 4> clip_transform_x{};
         std::array<float, 4> clip_transform_y{};
         std::array<float, 4> clip_transform_z{};
+        std::array<float, 4> normal_transform_x{};
+        std::array<float, 4> normal_transform_y{};
+        std::array<float, 4> normal_transform_z{};
+        std::array<float, 4> shadow_transform_x{};
+        std::array<float, 4> shadow_transform_y{};
+        std::array<float, 4> shadow_transform_z{};
     };
 
     struct RenderBatch
@@ -51,6 +67,8 @@ namespace Wesd::rendering
         std::vector<RenderInstance> instances;
         std::vector<RenderBatch> batches;
         std::vector<std::string> warnings;
+        SceneLighting lighting;
+        std::array<float, 3> view_direction{};
     };
 
     struct RenderSceneValidation
@@ -71,6 +89,8 @@ namespace Wesd::rendering
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
                                                 float p_aspect_ratio,
-                                                const RenderView& p_view = {});
+                                                const RenderView& p_view = {},
+                                                const SceneLighting& p_lighting = {});
+    RenderSceneValidation validate_scene_lighting(const SceneLighting& p_lighting);
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data);
 } // namespace Wesd::rendering

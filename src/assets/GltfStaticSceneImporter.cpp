@@ -891,6 +891,39 @@ namespace Wesd::assets
                         "mesh index is outside the vertex array");
                 }
             }
+            if (normal_attribute == p_primitive.attributes.end())
+            {
+                for (std::size_t index = 0; index < mesh.indices.size(); index += 3)
+                {
+                    const std::uint32_t first = mesh.indices[index];
+                    const std::uint32_t second = mesh.indices[index + 1];
+                    const std::uint32_t third = mesh.indices[index + 2];
+                    const math::Vector3 edge_a =
+                        mesh.vertices[second].position - mesh.vertices[first].position;
+                    const math::Vector3 edge_b =
+                        mesh.vertices[third].position - mesh.vertices[first].position;
+                    const math::Vector3 face_normal = edge_a.cross(edge_b);
+                    if (!face_normal.is_finite())
+                    {
+                        throw import_error(
+                            AssetErrorCode::MalformedAsset, p_key, "meshes",
+                            "generated vertex normals are non-finite");
+                    }
+                    mesh.vertices[first].normal += face_normal;
+                    mesh.vertices[second].normal += face_normal;
+                    mesh.vertices[third].normal += face_normal;
+                }
+                for (CpuVertex& vertex : mesh.vertices)
+                {
+                    if (!vertex.normal.is_finite())
+                    {
+                        throw import_error(
+                            AssetErrorCode::MalformedAsset, p_key, "meshes",
+                            "generated vertex normals are non-finite");
+                    }
+                    vertex.normal = vertex.normal.normalized();
+                }
+            }
             return mesh;
         }
 

@@ -25,16 +25,24 @@ and its games is not a goal.
   backends. It imports static scenes, draws base-color textures and factors,
   supports glTF sampler settings and alpha masking, instances repeated
   references to the same primitive, and batches compatible same-material
-  primitives that share a node-instance sequence.
+  primitives that share a node-instance sequence. Its current lighting path
+  supports metallic/roughness factors, ambient plus one directional light,
+  and a directional shadow map.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
   instance counts, CPU preparation/submission time, and scene upload payloads.
 
-The renderer currently uses an **unlit base-color** material path. Metallic-
-roughness lighting, alpha blending, animation, skinning, shadows, and editor
-features are not implemented. See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md)
-for scope and remaining work.
+The renderer's first lighting slice uses Cook-Torrance/GGX shading with
+metallic/roughness factors, one ambient and directional light, and a 1024x1024
+directional shadow map with 3x3 PCF filtering. Missing glTF vertex normals are
+generated from triangle geometry. Metallic-roughness textures, normal,
+occlusion, and emissive maps, punctual glTF lights, multiple lights, alpha
+blending, animation, skinning, and editor features remain unsupported. GPU
+integration tests verify rendering and shadow draw submission on D3D12 and
+Vulkan; pixel-level lighting correctness has not yet been verified. See the
+[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
+[lighting design](docs/PHASE_5_LIGHTING_DESIGN.md) for current scope and gaps.
 
 ## Build and test
 
@@ -140,10 +148,11 @@ Detailed decisions, scope, and verification notes:
 - [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
   [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md)
 
-Recent Windows x64 verification includes Debug and Release headless builds,
-the complete CTest suite, and bounded D3D12/Vulkan render and sandbox tests.
-The GPU tests verify startup, one draw for compatible primitives, resize, and
-clean shutdown; they do not yet check rendered pixels or performance
-baselines. The opt-in benchmark reports measurements but no representative
-performance baseline has been collected. Manual interactive input checks also
-remain to be done.
+Recent Windows x64 verification includes Debug and Release builds, the
+renderer-disabled headless configuration, and the complete CTest suite,
+including bounded D3D12/Vulkan render, benchmark, and sandbox tests. GPU tests
+verify asset loading, main/shadow draw submission, resize, and clean shutdown;
+they do not yet check rendered pixels or establish performance baselines. The
+opt-in benchmark reports measurements but no representative performance
+baseline has been collected. Manual interactive input checks also remain to be
+done.

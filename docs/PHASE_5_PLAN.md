@@ -3,12 +3,11 @@
 ## Status
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
-and Release. Headless CTest passes 11/11, and all four bounded graphics tests
-pass in each configuration on D3D12 and Vulkan. Those GPU tests exercise
-embedded-texture scene loading, indexed instancing, compatible primitive
-batching, resize, and sandbox startup/shutdown. The renderer also passes a
-renderer-disabled Debug build and headless suite. Pixel-level material output
-and manual interactive controls remain unverified.
+and Release. The complete Debug and Release CTest suites pass, including the
+bird GLB import test and bounded D3D12/Vulkan render, benchmark, and sandbox
+integrations. The renderer-disabled Debug build and headless suite also pass.
+GPU checks cover main and shadow draw submission, but pixel-level lighting
+output and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -45,9 +44,10 @@ controlled readback/content assertion remains desirable; avoid fragile
 screenshot matching.
 
 The earlier D3D12 and Vulkan smoke results are now supplemented by repeatable
-GPU integration coverage. Textures, a full material model, instancing/batching,
-lighting, shadows, and a render graph were explicitly deferred by Phase 4 and
-are Phase 5 work, not Phase 4 defects.
+GPU integration coverage. Textures, material factors, instancing/batching,
+and the first directional-light/shadow slice are implemented incrementally in
+Phase 5. A render graph and broader lighting features remain future work, not
+Phase 4 defects.
 
 ## Architecture and invariants
 
@@ -103,10 +103,10 @@ are Phase 5 work, not Phase 4 defects.
 
 The labelled integration mode, deterministic resize exercise, and
 environment-unavailable skip reporting are implemented. Optional-renderer
-Debug and Release builds completed, and all four bounded graphics tests passed
-for both D3D12 and Vulkan on the current Windows machine. Decide whether
-pixel-level output verification is practical without brittle screenshot
-comparison.
+Debug and Release builds completed. All six bounded graphics tests (render,
+benchmark, and sandbox for each of D3D12 and Vulkan) pass on the current
+Windows machine. Pixel-level output verification is still desirable without
+relying on brittle screenshot comparison.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
 or an explicit recorded skip reason; optional-renderer Debug and Release builds
@@ -149,8 +149,9 @@ Document unsupported inputs and color-space conversion.
 
 **Current status:** base-color factors and sRGB textures are uploaded and
 sampled; glTF min/mag filtering and U/V wrap modes are retained; opaque and
-alpha-mask rendering are implemented. Alpha blend and metallic-roughness
-lighting remain unsupported and are reported. Importer/CPU tests and bounded
+alpha-mask rendering are implemented. Metallic/roughness factors now feed a
+Cook-Torrance/GGX material path. Metallic-roughness textures and alpha blending
+remain unsupported and are reported. Importer/material tests and bounded
 D3D12/Vulkan GPU integrations pass in Debug and Release. Pixel-level output
 verification remains outstanding.
 
@@ -178,9 +179,8 @@ instance upload payload sizes. Backend-labelled GPU tests validate the reported
 draw totals. Broader cross-node batching, representative baseline measurements,
 and pixel-level visual equivalence checks remain open.
 
-Headless CTest passes 11/11 in Debug and Release, and all four bounded
-D3D12/Vulkan render and sandbox integrations pass in both configurations;
-separate benchmark integrations validate the new metrics.
+Headless CTest and all six bounded D3D12/Vulkan render, benchmark, and sandbox
+integrations pass in Debug and Release.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
 
@@ -204,6 +204,15 @@ behavior from measurements and documented GPU constraints.
 **Exit gate:** lights and shadows work in the supported material path on both
 backends, with bounded-resource diagnostics and a benchmark showing behavior
 as light counts increase.
+
+**Current status:** one configurable directional light and ambient term are
+implemented with metallic/roughness factor shading and one 1024x1024
+directional shadow map using 3x3 PCF. The shadow projection fits prepared
+scene bounds, and the bird fixture exercises the textured material path on
+D3D12 and Vulkan. Debug and Release GPU integrations verify shadow draw
+submission. Pixel-level lighting/shadow validation, multiple lights,
+Forward+ culling, and light-count benchmarking remain open; the exit gate is
+not yet complete.
 
 ### 5. Introduce a render graph when multiple passes need it
 

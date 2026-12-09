@@ -16,9 +16,9 @@ namespace Wesd::tests
         {
             assets::CpuStaticScene scene;
             assets::CpuMesh mesh;
-            mesh.vertices = {{{0.0f, 0.0f, 0.0f}, {}, {0.0f, 0.0f}},
-                             {{1.0f, 0.0f, 0.0f}, {}, {1.0f, 0.0f}},
-                             {{0.0f, 1.0f, 0.0f}, {}, {0.0f, 1.0f}}};
+            mesh.vertices = {{{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+                             {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+                             {{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}}};
             mesh.indices = {0, 1, 2};
             mesh.material_index = 0;
             scene.meshes.push_back(mesh);
@@ -76,8 +76,72 @@ namespace Wesd::tests
                             "bounds-fit camera produced an instance outside the clip volume (" +
                                 std::to_string(x) + ", " + std::to_string(y) + ", " +
                                 std::to_string(z) + ")");
+                    const float shadow_x =
+                        vertex.position[0] * instance.shadow_transform_x[0] +
+                        vertex.position[1] * instance.shadow_transform_x[1] +
+                        vertex.position[2] * instance.shadow_transform_x[2] +
+                        instance.shadow_transform_x[3];
+                    const float shadow_y =
+                        vertex.position[0] * instance.shadow_transform_y[0] +
+                        vertex.position[1] * instance.shadow_transform_y[1] +
+                        vertex.position[2] * instance.shadow_transform_y[2] +
+                        instance.shadow_transform_y[3];
+                    const float shadow_z =
+                        vertex.position[0] * instance.shadow_transform_z[0] +
+                        vertex.position[1] * instance.shadow_transform_z[1] +
+                        vertex.position[2] * instance.shadow_transform_z[2] +
+                        instance.shadow_transform_z[3];
+                    require(std::abs(shadow_x) <= 1.0f && std::abs(shadow_y) <= 1.0f &&
+                                shadow_z >= 0.0f && shadow_z <= 1.0f,
+                            "directional shadow projection did not fit the scene bounds");
                 }
             }
+        }
+
+        void prepares_normals_lighting_and_rejects_singular_transforms(const TestOptions&)
+        {
+            assets::CpuStaticScene scene = make_triangle_scene();
+            const float diagonal = 0.7071067812f;
+            for (assets::CpuVertex& vertex : scene.meshes[0].vertices)
+                vertex.normal = {diagonal, diagonal, 0.0f};
+            assets::CpuSceneNode node;
+            node.local_transform.basis = math::Basis::from_scale({2.0f, 1.0f, 1.0f});
+            node.meshes = {0};
+            scene.nodes = {node};
+
+            const auto prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->vertices[0].normal ==
+                        std::array<float, 3>{diagonal, diagonal, 0.0f},
+                    "vertex normals were not preserved in prepared geometry");
+            const auto& instance = prepared.data->instances[0];
+            const float transformed_x =
+                diagonal * instance.normal_transform_x[0] +
+                diagonal * instance.normal_transform_x[1];
+            const float transformed_y =
+                diagonal * instance.normal_transform_y[0] +
+                diagonal * instance.normal_transform_y[1];
+            const float transformed_length = std::sqrt(
+                transformed_x * transformed_x + transformed_y * transformed_y);
+            require(std::abs(transformed_x / transformed_length - 0.4472136f) < 0.0001f &&
+                        std::abs(transformed_y / transformed_length - 0.8944272f) < 0.0001f,
+                    "non-uniform scale did not use an inverse-transpose normal transform");
+            require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
+                    "lit render data failed validation");
+
+            rendering::SceneLighting invalid_lighting;
+            invalid_lighting.directional_direction = {0.0f, 0.0f, 0.0f};
+            require(!rendering::validate_scene_lighting(invalid_lighting).succeeded(),
+                    "zero direction-to-light was accepted");
+            require(!rendering::prepare_static_scene(scene, 1.0f, {}, invalid_lighting)
+                         .succeeded(),
+                    "scene preparation accepted invalid lighting");
+
+            scene.nodes[0].local_transform.basis = math::Basis::from_scale({0.0f, 1.0f, 1.0f});
+            const auto singular = rendering::prepare_static_scene(scene, 1.0f);
+            require(!singular.succeeded() &&
+                        singular.diagnostic.find("singular") != std::string::npos,
+                    "singular lit instance transform was accepted");
         }
 
         void batches_primitives_with_matching_material_and_nodes(const TestOptions&)
@@ -192,9 +256,10 @@ namespace Wesd::tests
                         empty.diagnostic.find("indexed geometry") != std::string::npos,
                     "empty render payload was accepted");
 
-            data.vertices = {{{-1.0f, -1.0f, 0.5f}, {0.0f, 0.0f}},
-                             {{1.0f, -1.0f, 0.5f}, {1.0f, 0.0f}},
-                             {{0.0f, 1.0f, 0.5f}, {0.5f, 1.0f}}};
+            data.vertices = {{{-1.0f, -1.0f, 0.5f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
+                             {{1.0f, -1.0f, 0.5f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+                             {{0.0f, 1.0f, 0.5f}, {0.0f, 0.0f, 1.0f}, {0.5f, 1.0f}}};
+            data.view_direction = {0.0f, 0.0f, 1.0f};
             data.indices = {0, 1, 2};
             data.instances = {{{1.0f, 0.0f, 0.0f, 0.0f},
                                {0.0f, 1.0f, 0.0f, 0.0f},
@@ -278,6 +343,8 @@ namespace Wesd::tests
     {
         r_tests.push_back({"render-data", "transformed-mesh-instances",
                            prepares_transformed_mesh_instances_with_bounds_fit});
+        r_tests.push_back({"render-data", "lighting-normals-and-shadow-bounds",
+                           prepares_normals_lighting_and_rejects_singular_transforms});
         r_tests.push_back({"render-data", "material-compatible-primitive-batching",
                            batches_primitives_with_matching_material_and_nodes});
         r_tests.push_back({"render-data", "invalid-indices-and-hierarchy",

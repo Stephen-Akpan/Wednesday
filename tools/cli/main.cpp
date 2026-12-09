@@ -505,6 +505,7 @@ namespace
         std::cout << "Backend: " << backend_name(options.backend) << '\n'
             << "Frames rendered: " << result.frames_rendered << '\n'
             << "Indexed draws: " << result.indexed_draws << '\n'
+            << "Shadow draws: " << result.shadow_draws << '\n'
             << "Instances submitted: " << result.instances_submitted << '\n';
         if (result.benchmark)
         {
@@ -514,6 +515,7 @@ namespace
             std::cout << "Benchmark frames: " << result.benchmark->frames_measured << '\n'
                 << "Benchmark batches: " << result.benchmark->batch_count << '\n'
                 << "Benchmark indexed draws: " << result.benchmark->indexed_draws << '\n'
+                << "Benchmark shadow draws: " << result.benchmark->shadow_draws << '\n'
                 << "Benchmark instances submitted: "
                 << result.benchmark->instances_submitted << '\n'
                 << "Scene preparation: "

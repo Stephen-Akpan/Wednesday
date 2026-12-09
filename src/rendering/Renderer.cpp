@@ -172,6 +172,30 @@ namespace Wesd::rendering
 #endif
         }
 
+        void configure_scene_input_layout(Diligent::LayoutElement (&r_layout)[12])
+        {
+            r_layout[0] = {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
+            r_layout[1] = {1, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
+            r_layout[2] = {2, 0, 2, Diligent::VT_FLOAT32, Diligent::False};
+            for (Diligent::Uint32 index = 3; index < std::size(r_layout); ++index)
+            {
+                r_layout[index] = {index, 1, 4, Diligent::VT_FLOAT32, Diligent::False};
+                r_layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
+                r_layout[index].InstanceDataStepRate = 1;
+            }
+        }
+
+        void configure_shadow_input_layout(Diligent::LayoutElement (&r_layout)[4])
+        {
+            r_layout[0] = {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
+            for (Diligent::Uint32 index = 1; index < std::size(r_layout); ++index)
+            {
+                r_layout[index] = {index + 8, 1, 4, Diligent::VT_FLOAT32, Diligent::False};
+                r_layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
+                r_layout[index].InstanceDataStepRate = 1;
+            }
+        }
+
         bool create_scene_pipeline(Diligent::IRenderDevice* p_device,
                                    const Diligent::SwapChainDesc& p_swap_chain_desc,
                                    Diligent::RefCntAutoPtr<Diligent::IPipelineState>& r_pipeline,
@@ -181,16 +205,25 @@ namespace Wesd::rendering
 struct VSInput
 {
     float3 Position : ATTRIB0;
-    float2 TexCoord : ATTRIB1;
-    float4 TransformX : ATTRIB2;
-    float4 TransformY : ATTRIB3;
-    float4 TransformZ : ATTRIB4;
+    float3 Normal : ATTRIB1;
+    float2 TexCoord : ATTRIB2;
+    float4 TransformX : ATTRIB3;
+    float4 TransformY : ATTRIB4;
+    float4 TransformZ : ATTRIB5;
+    float4 NormalTransformX : ATTRIB6;
+    float4 NormalTransformY : ATTRIB7;
+    float4 NormalTransformZ : ATTRIB8;
+    float4 ShadowTransformX : ATTRIB9;
+    float4 ShadowTransformY : ATTRIB10;
+    float4 ShadowTransformZ : ATTRIB11;
 };
 
 struct PSInput
 {
     float4 Position : SV_POSITION;
     float2 TexCoord : TEX_COORD;
+    float3 Normal : NORMAL;
+    float4 ShadowPosition : SHADOW_POSITION;
 };
 
 void main(in VSInput Input, out PSInput Output)
@@ -199,6 +232,17 @@ void main(in VSInput Input, out PSInput Output)
     Output.Position = float4(dot(Position, Input.TransformX),
                              dot(Position, Input.TransformY),
                              dot(Position, Input.TransformZ), 1.0);
+    float3 transformed_normal =
+        float3(dot(Input.Normal, Input.NormalTransformX.xyz),
+               dot(Input.Normal, Input.NormalTransformY.xyz),
+               dot(Input.Normal, Input.NormalTransformZ.xyz));
+    float normal_length_squared = dot(transformed_normal, transformed_normal);
+    Output.Normal = normal_length_squared > 0.00000001
+        ? transformed_normal * rsqrt(normal_length_squared)
+        : float3(0.0, 0.0, 1.0);
+    Output.ShadowPosition = float4(dot(Position, Input.ShadowTransformX),
+                                   dot(Position, Input.ShadowTransformY),
+                                   dot(Position, Input.ShadowTransformZ), 1.0);
     Output.TexCoord = Input.TexCoord;
 }
 )";
@@ -207,6 +251,8 @@ struct PSInput
 {
     float4 Position : SV_POSITION;
     float2 TexCoord : TEX_COORD;
+    float3 Normal : NORMAL;
+    float4 ShadowPosition : SHADOW_POSITION;
 };
 
 struct PSOutput
@@ -216,21 +262,100 @@ struct PSOutput
 
 Texture2D BaseColorTexture;
 SamplerState BaseColorSampler;
+Texture2D DirectionalShadowMap;
+SamplerState DirectionalShadowSampler;
 
 cbuffer MaterialConstants
 {
     float4 BaseColorFactor;
     float AlphaCutoff;
     uint AlphaMode;
-    float2 MaterialPadding;
+    float Metallic;
+    float Roughness;
 };
+
+cbuffer LightingConstants
+{
+    float4 DirectionToLightAndIntensity;
+    float4 DirectionalColor;
+    float4 AmbientColor;
+    float4 ViewDirection;
+    float4 ShadowParameters;
+};
+
+float DistributionGGX(float normal_half, float roughness)
+{
+    float alpha = max(roughness * roughness, 0.0025);
+    float alpha_squared = alpha * alpha;
+    float denominator = normal_half * normal_half * (alpha_squared - 1.0) + 1.0;
+    return alpha_squared / max(3.14159265 * denominator * denominator, 0.000001);
+}
+
+float GeometrySchlickGGX(float normal_view, float roughness)
+{
+    float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    return normal_view / max(normal_view * (1.0 - k) + k, 0.000001);
+}
+
+float3 FresnelSchlick(float view_half, float3 reflectance)
+{
+    return reflectance + (1.0 - reflectance) * pow(1.0 - view_half, 5.0);
+}
 
 void main(in PSInput Input, out PSOutput Output)
 {
     float4 Color = BaseColorTexture.Sample(BaseColorSampler, Input.TexCoord) * BaseColorFactor;
     if (AlphaMode == 1 && Color.a < AlphaCutoff)
         discard;
-    Output.Color = Color;
+
+    float3 normal = normalize(Input.Normal);
+    float3 view = normalize(ViewDirection.xyz);
+    float3 light = normalize(DirectionToLightAndIntensity.xyz);
+    float normal_light = saturate(dot(normal, light));
+    float normal_view = max(saturate(dot(normal, view)), 0.0001);
+    float3 halfway = normalize(view + light);
+    float normal_half = saturate(dot(normal, halfway));
+    float view_half = saturate(dot(view, halfway));
+    float3 reflectance = lerp(float3(0.04, 0.04, 0.04), Color.rgb, Metallic);
+    float3 fresnel = FresnelSchlick(view_half, reflectance);
+    float distribution = DistributionGGX(normal_half, Roughness);
+    float geometry = GeometrySchlickGGX(normal_view, Roughness) *
+                     GeometrySchlickGGX(max(normal_light, 0.0001), Roughness);
+    float3 specular = distribution * geometry * fresnel /
+                      max(4.0 * normal_view * max(normal_light, 0.0001), 0.0001);
+    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - Metallic);
+    float3 diffuse = diffuse_weight * Color.rgb / 3.14159265;
+    float shadow = 1.0;
+    if (ShadowParameters.x >= 0.5 && Input.ShadowPosition.w > 0.0)
+    {
+        float3 projected = Input.ShadowPosition.xyz / Input.ShadowPosition.w;
+        if (projected.x >= -1.0 && projected.x <= 1.0 &&
+            projected.y >= -1.0 && projected.y <= 1.0 &&
+            projected.z >= 0.0 && projected.z <= 1.0)
+        {
+            float2 shadow_uv = float2(projected.x * 0.5 + 0.5,
+                                      0.5 - projected.y * 0.5);
+            shadow = 0.0;
+            [unroll]
+            for (int y = -1; y <= 1; ++y)
+            {
+                [unroll]
+                for (int x = -1; x <= 1; ++x)
+                {
+                    float2 offset = float2(x, y) * ShadowParameters.y;
+                    float stored_depth =
+                        DirectionalShadowMap.SampleLevel(DirectionalShadowSampler,
+                                                         shadow_uv + offset, 0).r;
+                    shadow += projected.z - ShadowParameters.z <= stored_depth ? 1.0 : 0.0;
+                }
+            }
+            shadow /= 9.0;
+        }
+    }
+    float3 ambient = AmbientColor.rgb * Color.rgb * (1.0 - Metallic);
+    float3 direct = (diffuse + specular) * DirectionalColor.rgb *
+                    DirectionToLightAndIntensity.w * normal_light * shadow;
+    Output.Color = float4(ambient + direct, Color.a);
 }
 )";
 
@@ -260,19 +385,10 @@ void main(in PSInput Input, out PSOutput Output)
                 return false;
             }
 
-            Diligent::LayoutElement layout[] = {
-                {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False},
-                {1, 0, 2, Diligent::VT_FLOAT32, Diligent::False},
-                {2, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
-                {3, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
-                {4, 1, 4, Diligent::VT_FLOAT32, Diligent::False}};
-            for (std::size_t index = 2; index < std::size(layout); ++index)
-            {
-                layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
-                layout[index].InstanceDataStepRate = 1;
-            }
+            Diligent::LayoutElement layout[12];
+            configure_scene_input_layout(layout);
             Diligent::GraphicsPipelineStateCreateInfo pipeline_info;
-            pipeline_info.PSODesc.Name = "Wednesday static-scene pipeline";
+            pipeline_info.PSODesc.Name = "Wednesday lit-scene pipeline";
             pipeline_info.GraphicsPipeline.NumRenderTargets = 1;
             pipeline_info.GraphicsPipeline.RTVFormats[0] = p_swap_chain_desc.ColorBufferFormat;
             pipeline_info.GraphicsPipeline.DSVFormat = p_swap_chain_desc.DepthBufferFormat;
@@ -293,6 +409,87 @@ void main(in PSInput Input, out PSOutput Output)
             if (!r_pipeline)
             {
                 r_diagnostic = "DiligentCore failed to create the scene graphics pipeline.";
+                return false;
+            }
+            return true;
+        }
+
+        bool create_shadow_pipeline(
+            Diligent::IRenderDevice* p_device,
+            Diligent::RefCntAutoPtr<Diligent::IPipelineState>& r_pipeline,
+            std::string& r_diagnostic)
+        {
+            constexpr char vertex_source[] = R"(
+struct VSInput
+{
+    float3 Position : ATTRIB0;
+    float4 ShadowTransformX : ATTRIB9;
+    float4 ShadowTransformY : ATTRIB10;
+    float4 ShadowTransformZ : ATTRIB11;
+};
+
+void main(in VSInput Input, out float4 Position : SV_POSITION)
+{
+    float4 local_position = float4(Input.Position, 1.0);
+    Position = float4(dot(local_position, Input.ShadowTransformX),
+                      dot(local_position, Input.ShadowTransformY),
+                      dot(local_position, Input.ShadowTransformZ), 1.0);
+}
+)";
+            constexpr char pixel_source[] = R"(
+void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
+{
+    Depth = Position.z;
+}
+)";
+
+            Diligent::RefCntAutoPtr<Diligent::IShader> vertex_shader;
+            Diligent::ShaderCreateInfo shader_info;
+            shader_info.SourceLanguage = Diligent::SHADER_SOURCE_LANGUAGE_HLSL;
+            shader_info.Desc.UseCombinedTextureSamplers = false;
+            shader_info.EntryPoint = "main";
+            shader_info.Source = vertex_source;
+            shader_info.Desc.Name = "Wednesday directional shadow vertex shader";
+            shader_info.Desc.ShaderType = Diligent::SHADER_TYPE_VERTEX;
+            p_device->CreateShader(shader_info, &vertex_shader);
+            if (!vertex_shader)
+            {
+                r_diagnostic = "DiligentCore failed to compile the shadow vertex shader.";
+                return false;
+            }
+
+            Diligent::RefCntAutoPtr<Diligent::IShader> pixel_shader;
+            shader_info.Source = pixel_source;
+            shader_info.Desc.Name = "Wednesday directional shadow pixel shader";
+            shader_info.Desc.ShaderType = Diligent::SHADER_TYPE_PIXEL;
+            p_device->CreateShader(shader_info, &pixel_shader);
+            if (!pixel_shader)
+            {
+                r_diagnostic = "DiligentCore failed to compile the shadow pixel shader.";
+                return false;
+            }
+
+            Diligent::LayoutElement layout[4];
+            configure_shadow_input_layout(layout);
+            Diligent::GraphicsPipelineStateCreateInfo pipeline_info;
+            pipeline_info.PSODesc.Name = "Wednesday directional shadow pipeline";
+            pipeline_info.GraphicsPipeline.NumRenderTargets = 1;
+            pipeline_info.GraphicsPipeline.RTVFormats[0] = Diligent::TEX_FORMAT_R32_FLOAT;
+            pipeline_info.GraphicsPipeline.DSVFormat = Diligent::TEX_FORMAT_D32_FLOAT;
+            pipeline_info.GraphicsPipeline.PrimitiveTopology =
+                Diligent::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            pipeline_info.GraphicsPipeline.RasterizerDesc.CullMode = Diligent::CULL_MODE_NONE;
+            pipeline_info.GraphicsPipeline.DepthStencilDesc.DepthEnable = Diligent::True;
+            pipeline_info.GraphicsPipeline.DepthStencilDesc.DepthWriteEnable = Diligent::True;
+            pipeline_info.GraphicsPipeline.InputLayout.LayoutElements = layout;
+            pipeline_info.GraphicsPipeline.InputLayout.NumElements =
+                static_cast<Diligent::Uint32>(std::size(layout));
+            pipeline_info.pVS = vertex_shader;
+            pipeline_info.pPS = pixel_shader;
+            p_device->CreateGraphicsPipelineState(pipeline_info, &r_pipeline);
+            if (!r_pipeline)
+            {
+                r_diagnostic = "DiligentCore failed to create the directional shadow pipeline.";
                 return false;
             }
             return true;
@@ -324,9 +521,23 @@ void main(in PSInput Input, out PSOutput Output)
             std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
             float alpha_cutoff = 0.5f;
             std::uint32_t alpha_mode = 0;
-            std::array<float, 2> padding{};
+            float metallic = 1.0f;
+            float roughness = 1.0f;
         };
         static_assert(sizeof(MaterialConstants) == 32);
+
+        constexpr Diligent::Uint32 shadow_map_resolution = 1024;
+        constexpr float shadow_depth_bias = 0.0015f;
+
+        struct alignas(16) LightingConstants
+        {
+            std::array<float, 4> direction_to_light_and_intensity{};
+            std::array<float, 4> directional_color{};
+            std::array<float, 4> ambient_color{};
+            std::array<float, 4> view_direction{};
+            std::array<float, 4> shadow_parameters{};
+        };
+        static_assert(sizeof(LightingConstants) == 80);
 
         struct MaterialGpuResources
         {
@@ -337,7 +548,14 @@ void main(in PSInput Input, out PSOutput Output)
 
         struct SceneGpuResources
         {
+            Diligent::RefCntAutoPtr<Diligent::IBuffer> lighting_constants;
             Diligent::RefCntAutoPtr<Diligent::ITexture> white_texture;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_map;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_depth;
+            Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_rtv;
+            Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_srv;
+            Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_depth_dsv;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> shadow_sampler;
             std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> images;
             std::vector<MaterialGpuResources> materials;
             MaterialGpuResources default_material;
@@ -412,6 +630,125 @@ void main(in PSInput Input, out PSOutput Output)
             return true;
         }
 
+        bool create_shadow_resources(Diligent::IRenderDevice* p_device,
+                                     SceneGpuResources& r_resources,
+                                     std::string& r_diagnostic)
+        {
+            Diligent::TextureDesc shadow_description;
+            shadow_description.Name = "Wednesday directional shadow map";
+            shadow_description.Type = Diligent::RESOURCE_DIM_TEX_2D;
+            shadow_description.Width = shadow_map_resolution;
+            shadow_description.Height = shadow_map_resolution;
+            shadow_description.Format = Diligent::TEX_FORMAT_R32_FLOAT;
+            shadow_description.BindFlags =
+                Diligent::BIND_RENDER_TARGET | Diligent::BIND_SHADER_RESOURCE;
+            p_device->CreateTexture(shadow_description, nullptr, &r_resources.shadow_map);
+            if (!r_resources.shadow_map)
+            {
+                r_diagnostic = "DiligentCore failed to create the directional shadow map.";
+                return false;
+            }
+            r_resources.shadow_map_rtv =
+                r_resources.shadow_map->GetDefaultView(Diligent::TEXTURE_VIEW_RENDER_TARGET);
+            r_resources.shadow_map_srv =
+                r_resources.shadow_map->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+
+            Diligent::TextureDesc depth_description;
+            depth_description.Name = "Wednesday directional shadow depth";
+            depth_description.Type = Diligent::RESOURCE_DIM_TEX_2D;
+            depth_description.Width = shadow_map_resolution;
+            depth_description.Height = shadow_map_resolution;
+            depth_description.Format = Diligent::TEX_FORMAT_D32_FLOAT;
+            depth_description.BindFlags = Diligent::BIND_DEPTH_STENCIL;
+            p_device->CreateTexture(depth_description, nullptr, &r_resources.shadow_depth);
+            if (!r_resources.shadow_depth)
+            {
+                r_diagnostic = "DiligentCore failed to create directional shadow depth storage.";
+                return false;
+            }
+            r_resources.shadow_depth_dsv =
+                r_resources.shadow_depth->GetDefaultView(Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
+            if (!r_resources.shadow_map_rtv || !r_resources.shadow_map_srv ||
+                !r_resources.shadow_depth_dsv)
+            {
+                r_diagnostic = "DiligentCore failed to create directional shadow map views.";
+                return false;
+            }
+
+            Diligent::SamplerDesc sampler_description;
+            sampler_description.MinFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.MagFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.MipFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.AddressU = Diligent::TEXTURE_ADDRESS_CLAMP;
+            sampler_description.AddressV = Diligent::TEXTURE_ADDRESS_CLAMP;
+            sampler_description.AddressW = Diligent::TEXTURE_ADDRESS_CLAMP;
+            p_device->CreateSampler(sampler_description, &r_resources.shadow_sampler);
+            if (!r_resources.shadow_sampler)
+            {
+                r_diagnostic = "DiligentCore failed to create the shadow-map sampler.";
+                return false;
+            }
+            return true;
+        }
+
+        bool create_lighting_buffer(Diligent::IRenderDevice* p_device,
+                                    Diligent::RefCntAutoPtr<Diligent::IBuffer>& r_buffer,
+                                    std::string& r_diagnostic)
+        {
+            Diligent::BufferDesc description;
+            description.Name = "Wednesday scene lighting constants";
+            description.Size = sizeof(LightingConstants);
+            description.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
+            description.Usage = Diligent::USAGE_DYNAMIC;
+            description.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
+            p_device->CreateBuffer(description, nullptr, &r_buffer);
+            if (!r_buffer)
+            {
+                r_diagnostic = "DiligentCore failed to create scene lighting constants.";
+                return false;
+            }
+            return true;
+        }
+
+        bool update_lighting_buffer(Diligent::IDeviceContext* p_context,
+                                Diligent::IBuffer* p_buffer,
+                                const SceneLighting& p_lighting,
+                                const std::array<float, 3>& p_view_direction,
+                                std::string& r_diagnostic)
+        {
+            LightingConstants constants;
+            constants.direction_to_light_and_intensity = {
+            p_lighting.directional_direction[0],
+            p_lighting.directional_direction[1],
+            p_lighting.directional_direction[2],
+            p_lighting.directional_intensity};
+            constants.directional_color = {
+            p_lighting.directional_color[0],
+            p_lighting.directional_color[1],
+            p_lighting.directional_color[2], 0.0f};
+        constants.ambient_color = {p_lighting.ambient_color[0],
+                                   p_lighting.ambient_color[1],
+                                   p_lighting.ambient_color[2], 0.0f};
+        constants.view_direction = {p_view_direction[0],
+                                    p_view_direction[1],
+                                    p_view_direction[2], 0.0f};
+            constants.shadow_parameters = {
+            p_lighting.shadows_enabled ? 1.0f : 0.0f,
+                1.0f / static_cast<float>(shadow_map_resolution),
+                shadow_depth_bias, 0.0f};
+
+            Diligent::MapHelper<LightingConstants> mapped{
+                p_context, p_buffer, Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD};
+            LightingConstants* destination = mapped;
+            if (destination == nullptr)
+            {
+                r_diagnostic = "DiligentCore failed to map scene lighting constants.";
+                return false;
+            }
+            *destination = constants;
+            return true;
+        }
+
         bool configure_sampler(const assets::CpuTextureSampler& p_source,
                               Diligent::SamplerDesc& r_description)
         {
@@ -462,6 +799,9 @@ void main(in PSInput Input, out PSOutput Output)
         bool create_material_gpu_resources(
             Diligent::IRenderDevice* p_device, Diligent::IPipelineState* p_pipeline,
             Diligent::ITextureView* p_texture_view,
+            Diligent::IBuffer* p_lighting_buffer,
+            Diligent::ITextureView* p_shadow_map_view,
+            Diligent::ISampler* p_shadow_sampler,
             const assets::CpuTextureSampler& p_sampler_description,
             const assets::CpuMaterial* p_material, MaterialGpuResources& r_resources,
             std::string& r_diagnostic)
@@ -484,6 +824,8 @@ void main(in PSInput Input, out PSOutput Output)
             {
                 constants.base_color = p_material->base_color;
                 constants.alpha_cutoff = p_material->alpha_cutoff;
+                constants.metallic = p_material->metallic;
+                constants.roughness = p_material->roughness;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:
@@ -519,8 +861,20 @@ void main(in PSInput Input, out PSOutput Output)
             auto* constants_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "MaterialConstants");
+            auto* lighting_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "LightingConstants");
+            auto* shadow_map_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "DirectionalShadowMap");
+            auto* shadow_sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "DirectionalShadowSampler");
             if (texture_variable == nullptr || sampler_variable == nullptr ||
-                constants_variable == nullptr || p_texture_view == nullptr)
+                constants_variable == nullptr || lighting_variable == nullptr ||
+                shadow_map_variable == nullptr || shadow_sampler_variable == nullptr ||
+                p_texture_view == nullptr || p_lighting_buffer == nullptr ||
+                p_shadow_map_view == nullptr || p_shadow_sampler == nullptr)
             {
                 r_diagnostic = "Material shader resources do not match the scene pipeline layout.";
                 return false;
@@ -528,6 +882,9 @@ void main(in PSInput Input, out PSOutput Output)
             texture_variable->Set(p_texture_view);
             sampler_variable->Set(r_resources.sampler);
             constants_variable->Set(r_resources.constants);
+            lighting_variable->Set(p_lighting_buffer);
+            shadow_map_variable->Set(p_shadow_map_view);
+            shadow_sampler_variable->Set(p_shadow_sampler);
             return true;
         }
 
@@ -539,6 +896,12 @@ void main(in PSInput Input, out PSOutput Output)
                                         std::uint64_t& r_texture_upload_bytes,
                                         std::string& r_diagnostic)
         {
+            if (!create_shadow_resources(p_device, r_resources, r_diagnostic) ||
+                !create_lighting_buffer(p_device, r_resources.lighting_constants,
+                                        r_diagnostic))
+            {
+                return false;
+            }
             r_resources.images.resize(p_scene.images.size());
             r_resources.materials.resize(p_scene.materials.size());
             std::vector<bool> used_materials(p_scene.materials.size(), false);
@@ -607,7 +970,9 @@ void main(in PSInput Input, out PSOutput Output)
                                            Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 }
                 if (!create_material_gpu_resources(
-                        p_device, p_pipeline, texture_view, material.base_color_sampler, &material,
+                        p_device, p_pipeline, texture_view, r_resources.lighting_constants,
+                        r_resources.shadow_map_srv, r_resources.shadow_sampler,
+                        material.base_color_sampler, &material,
                         r_resources.materials[material_index], r_diagnostic))
                 {
                     return false;
@@ -618,7 +983,9 @@ void main(in PSInput Input, out PSOutput Output)
             return create_material_gpu_resources(
                 p_device, p_pipeline,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
-                default_sampler, nullptr, r_resources.default_material, r_diagnostic);
+                r_resources.lighting_constants, r_resources.shadow_map_srv,
+                r_resources.shadow_sampler, default_sampler, nullptr,
+                r_resources.default_material, r_diagnostic);
         }
 
         bool create_dynamic_instance_buffer(
@@ -839,6 +1206,7 @@ void main(in PSInput Input, out PSOutput Output)
             }
 
             Diligent::RefCntAutoPtr<Diligent::IPipelineState> scene_pipeline;
+            Diligent::RefCntAutoPtr<Diligent::IPipelineState> shadow_pipeline;
             if (p_scene != nullptr)
             {
                 if (swap_chain->GetDepthBufferDSV() == nullptr)
@@ -851,6 +1219,8 @@ void main(in PSInput Input, out PSOutput Output)
                 {
                     return result;
                 }
+                if (!create_shadow_pipeline(device, shadow_pipeline, result.diagnostic))
+                    return result;
             }
 
             Diligent::RefCntAutoPtr<Diligent::IBuffer> vertex_buffer;
@@ -860,6 +1230,8 @@ void main(in PSInput Input, out PSOutput Output)
             std::uint64_t ignored_texture_upload_bytes = 0;
             std::vector<RenderBatch> scene_batches;
             std::vector<RenderInstance> scene_instances;
+            SceneLighting scene_lighting;
+            std::array<float, 3> scene_view_direction{};
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
             bool scene_data_dirty = true;
@@ -980,7 +1352,8 @@ void main(in PSInput Input, out PSOutput Output)
                 {
                     const auto preparation_start = std::chrono::steady_clock::now();
                     const RenderScenePreparation prepared = prepare_static_scene(
-                        *p_scene, static_cast<float>(width) / static_cast<float>(height), view);
+                        *p_scene, static_cast<float>(width) / static_cast<float>(height), view,
+                        p_options.lighting);
                     if (result.benchmark)
                     {
                         const auto preparation_end = std::chrono::steady_clock::now();
@@ -1067,6 +1440,8 @@ void main(in PSInput Input, out PSOutput Output)
                         return result;
                     }
                     scene_instances = prepared.data->instances;
+                    scene_lighting = prepared.data->lighting;
+                    scene_view_direction = prepared.data->view_direction;
                     result.warnings = prepared.data->warnings;
                     prepared_width = static_cast<std::uint32_t>(width);
                     prepared_height = static_cast<std::uint32_t>(height);
@@ -1087,8 +1462,11 @@ void main(in PSInput Input, out PSOutput Output)
                     benchmark_frame ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
                 if (p_scene != nullptr &&
-                    !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
-                                                    result.diagnostic))
+                    (!update_lighting_buffer(context, scene_gpu_resources.lighting_constants,
+                                             scene_lighting, scene_view_direction,
+                                             result.diagnostic) ||
+                     !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
+                                                     result.diagnostic)))
                 {
                     context->Flush();
                     return result;
@@ -1099,7 +1477,50 @@ void main(in PSInput Input, out PSOutput Output)
                 Diligent::ITextureView* depth_buffer =
                     p_scene == nullptr ? nullptr : swap_chain->GetDepthBufferDSV();
                 std::size_t frame_indexed_draws = 0;
+                std::size_t frame_shadow_draws = 0;
                 std::size_t frame_instances_submitted = 0;
+                if (p_scene != nullptr && p_options.lighting.shadows_enabled)
+                {
+                    Diligent::ITextureView* shadow_target = scene_gpu_resources.shadow_map_rtv;
+                    Diligent::ITextureView* shadow_depth = scene_gpu_resources.shadow_depth_dsv;
+                    context->SetRenderTargets(
+                        1, &shadow_target, shadow_depth,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    constexpr float shadow_clear[] = {1.0f, 1.0f, 1.0f, 1.0f};
+                    context->ClearRenderTarget(
+                        shadow_target, shadow_clear,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    context->ClearDepthStencil(
+                        shadow_depth, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    const Diligent::Viewport shadow_viewport{
+                        shadow_map_resolution, shadow_map_resolution};
+                    context->SetViewports(1, &shadow_viewport, 0, 0);
+                    Diligent::IBuffer* shadow_vertex_buffers[] = {vertex_buffer, instance_buffer};
+                    constexpr Diligent::Uint64 shadow_vertex_offsets[] = {0, 0};
+                    context->SetVertexBuffers(
+                        0, 2, shadow_vertex_buffers, shadow_vertex_offsets,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                        Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
+                    context->SetIndexBuffer(
+                        index_buffer, 0,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    context->SetPipelineState(shadow_pipeline);
+                    for (const RenderBatch& batch : scene_batches)
+                    {
+                        Diligent::DrawIndexedAttribs draw;
+                        draw.NumIndices = batch.index_count;
+                        draw.IndexType = Diligent::VT_UINT32;
+                        draw.NumInstances = batch.instance_count;
+                        draw.FirstIndexLocation = batch.first_index;
+                        draw.BaseVertex = batch.base_vertex;
+                        draw.FirstInstanceLocation = batch.first_instance;
+                        draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
+                        context->DrawIndexed(draw);
+                        ++result.shadow_draws;
+                        ++frame_shadow_draws;
+                    }
+                }
                 context->SetRenderTargets(1, &back_buffer, depth_buffer,
                                           Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
                 context->ClearRenderTarget(back_buffer, clear_color,
@@ -1150,6 +1571,7 @@ void main(in PSInput Input, out PSOutput Output)
                                 .count());
                     ++result.benchmark->frames_measured;
                     result.benchmark->indexed_draws += frame_indexed_draws;
+                    result.benchmark->shadow_draws += frame_shadow_draws;
                     result.benchmark->instances_submitted += frame_instances_submitted;
                     result.benchmark->instance_upload_bytes +=
                         scene_instances.size() * sizeof(RenderInstance);
@@ -1229,6 +1651,7 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
+        frame_options.lighting = p_options.lighting;
         return run_frames(frame_options, &p_scene, true, p_options.frame_limit.has_value(),
                           &p_input_bus);
     }

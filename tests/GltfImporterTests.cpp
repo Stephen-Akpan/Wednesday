@@ -79,6 +79,8 @@ namespace Wesd::tests
                 "glTF mesh bounds were not computed");
             require(mesh.material_index && *mesh.material_index == 0,
                 "glTF primitive material was not mapped");
+            require(mesh.vertices[0].normal.is_equal_approx({0.0f, 0.0f, 1.0f}),
+                "missing glTF normals were not generated from triangle winding");
             require(scene->materials.size() == 1 &&
                 scene->materials[0].base_color_image == 0 &&
                 scene->materials[0].alpha_mode == assets::CpuMaterial::AlphaMode::Opaque,
@@ -98,6 +100,49 @@ namespace Wesd::tests
                 scene->images[0].channels == 4 &&
                 scene->images[0].pixels.size() == 4,
                 "embedded glTF image was not decoded to CPU pixels");
+
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
+        void imports_bird_model_for_lit_rendering(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 1);
+
+            const auto handle = import_fixture(pipeline, fixture_path("bird.glb"));
+            require(handle.state() == assets::AssetState::Ready,
+                    handle.error() ? handle.error()->message : "bird GLB import did not complete");
+            const auto scene = handle.get();
+            require(scene->meshes.size() == 1 &&
+                        scene->meshes[0].vertices.size() == 24968 &&
+                        scene->meshes[0].indices.size() == 19002 * 3,
+                    "bird GLB geometry counts differ from the checked-in rendering fixture");
+            require(scene->materials.size() == 1 &&
+                        scene->materials[0].metallic == 0.0f &&
+                        scene->materials[0].roughness == 1.0f &&
+                        scene->materials[0].base_color_image == 0,
+                    "bird GLB base-color and metallic-roughness factors were not imported");
+            require(scene->images.size() == 1 &&
+                        scene->images[0].pixels.size() == 64ULL * 1024ULL * 1024ULL,
+                    "bird GLB base-color image did not decode to its expected RGBA payload");
+            for (const assets::CpuVertex& vertex : scene->meshes[0].vertices)
+            {
+                require(vertex.normal.is_finite() &&
+                            std::abs(vertex.normal.length_squared() - 1.0f) < 0.01f,
+                        "bird GLB contains a missing or non-normalized vertex normal");
+            }
+
+            const auto prepared = rendering::prepare_static_scene(*scene, 16.0f / 9.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 1 &&
+                        prepared.data->batches[0].index_count == 19002 * 3,
+                    "bird GLB did not produce the expected single render batch");
+            require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
+                    "bird GLB did not produce valid lit render data");
 
             pipeline.shutdown();
             workers.shutdown();
@@ -205,6 +250,8 @@ namespace Wesd::tests
     {
         r_tests.push_back({ "importer", "embedded-static-triangle",
             imports_embedded_triangle_scene });
+        r_tests.push_back({ "importer", "bird-lit-render-fixture",
+            imports_bird_model_for_lit_rendering });
         r_tests.push_back({ "importer", "glb-and-external-buffer",
             imports_glb_and_external_buffer_assets });
         r_tests.push_back({ "importer", "material-compatible-primitives",

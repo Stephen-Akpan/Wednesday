@@ -191,6 +191,16 @@ if(BUILD_TESTING)
         COMMAND wednesday import
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
             --workers 1)
+    add_test(
+        NAME wednesday-import-bird
+        COMMAND wednesday import
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bird.glb"
+            --workers 1)
+    set_tests_properties(
+        wednesday-import-bird
+        PROPERTIES
+            LABELS "assets;integration"
+            PASS_REGULAR_EXPRESSION "Vertices: 24968")
     add_test(NAME wednesday-world-tests COMMAND wednesday test --suite world --workers 1)
     add_test(
         NAME wednesday-validate-fixture
@@ -216,7 +226,7 @@ if(BUILD_TESTING)
             add_test(
                 NAME wednesday-render-${backend}-integration
                 COMMAND wednesday render
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bird.glb"
                     --backend ${backend}
                     --frames 30
                     --workers 1
@@ -226,13 +236,13 @@ if(BUILD_TESTING)
                 wednesday-render-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;${backend}"
-                    PASS_REGULAR_EXPRESSION "Indexed draws: 30"
+                    PASS_REGULAR_EXPRESSION "Shadow draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
                 NAME wednesday-benchmark-${backend}-integration
                 COMMAND wednesday render
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/bird.glb"
                     --backend ${backend}
                     --frames 40
                     --workers 1
@@ -242,7 +252,7 @@ if(BUILD_TESTING)
                 wednesday-benchmark-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;benchmark;${backend}"
-                    PASS_REGULAR_EXPRESSION "Benchmark indexed draws: 30"
+                    PASS_REGULAR_EXPRESSION "Benchmark shadow draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

@@ -234,6 +234,7 @@ int main(int argc, char** argv)
 
         std::cout << "Frames rendered: " << result.frames_rendered << '\n'
                   << "Indexed draws: " << result.indexed_draws << '\n'
+                  << "Shadow draws: " << result.shadow_draws << '\n'
                   << "Instances submitted: " << result.instances_submitted << '\n';
         for (const std::string& warning : result.warnings)
             std::cout << "Warning: " << warning << '\n';

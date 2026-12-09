@@ -52,6 +52,11 @@ namespace Wesd::rendering
             return std::isfinite(p_tex_coord.x) && std::isfinite(p_tex_coord.y);
         }
 
+        std::array<float, 3> to_array(const math::Vector3& p_vector)
+        {
+            return {p_vector.x, p_vector.y, p_vector.z};
+        }
+
         struct MeshInstance
         {
             std::size_t node_index;
@@ -66,10 +71,43 @@ namespace Wesd::rendering
         };
     } // namespace
 
+    RenderSceneValidation validate_scene_lighting(const SceneLighting& p_lighting)
+    {
+        RenderSceneValidation result;
+        const auto finite_nonnegative = [](float p_value)
+        { return std::isfinite(p_value) && p_value >= 0.0f; };
+        const bool valid_colors =
+            std::all_of(p_lighting.ambient_color.begin(), p_lighting.ambient_color.end(),
+                        finite_nonnegative) &&
+            std::all_of(p_lighting.directional_color.begin(), p_lighting.directional_color.end(),
+                        finite_nonnegative);
+        const math::Vector3 direction{p_lighting.directional_direction[0],
+                                      p_lighting.directional_direction[1],
+                                      p_lighting.directional_direction[2]};
+        if (!valid_colors || !direction.is_finite() ||
+            direction.length_squared() <= math::epsilon * math::epsilon ||
+            !finite_nonnegative(p_lighting.directional_intensity))
+        {
+            result.diagnostic =
+                "Lighting colors and intensity must be finite and non-negative, and the "
+                "direction-to-light must be finite and non-zero.";
+            return result;
+        }
+        result.valid = true;
+        return result;
+    }
+
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
-                                                float p_aspect_ratio, const RenderView& p_view)
+                                                float p_aspect_ratio, const RenderView& p_view,
+                                                const SceneLighting& p_lighting)
     {
         RenderScenePreparation result;
+        const RenderSceneValidation lighting_validation = validate_scene_lighting(p_lighting);
+        if (!lighting_validation.succeeded())
+        {
+            result.diagnostic = lighting_validation.diagnostic;
+            return result;
+        }
         if (!std::isfinite(p_aspect_ratio) || p_aspect_ratio <= 0.0f)
         {
             result.diagnostic = "Camera aspect ratio must be finite and positive.";
@@ -192,14 +230,33 @@ namespace Wesd::rendering
                                      cos_pitch * std::cos(p_view.yaw_radians)};
         const math::Vector3 right = math::Vector3(0.0f, 1.0f, 0.0f).cross(backward).normalized();
         const math::Vector3 up = backward.cross(right).normalized();
+        const math::Vector3 light_backward =
+            math::Vector3{p_lighting.directional_direction[0],
+                          p_lighting.directional_direction[1],
+                          p_lighting.directional_direction[2]}
+                .normalized();
+        math::Vector3 light_right =
+            math::Vector3(0.0f, 1.0f, 0.0f).cross(light_backward).normalized();
+        if (light_right.length_squared() == 0.0f)
+            light_right = math::Vector3(1.0f, 0.0f, 0.0f).cross(light_backward).normalized();
+        const math::Vector3 light_up = light_backward.cross(light_right).normalized();
         float min_x = std::numeric_limits<float>::max();
         float max_x = std::numeric_limits<float>::lowest();
         float min_y = std::numeric_limits<float>::max();
         float max_y = std::numeric_limits<float>::lowest();
         float min_z = std::numeric_limits<float>::max();
         float max_z = std::numeric_limits<float>::lowest();
+        float light_min_x = std::numeric_limits<float>::max();
+        float light_max_x = std::numeric_limits<float>::lowest();
+        float light_min_y = std::numeric_limits<float>::max();
+        float light_max_y = std::numeric_limits<float>::lowest();
+        float light_min_z = std::numeric_limits<float>::max();
+        float light_max_z = std::numeric_limits<float>::lowest();
         bool has_geometry = false;
         RenderSceneData draw_data;
+        draw_data.lighting = p_lighting;
+        draw_data.lighting.directional_direction = to_array(light_backward);
+        draw_data.view_direction = to_array(backward);
 
         for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
         {
@@ -227,10 +284,14 @@ namespace Wesd::rendering
                 const assets::CpuMaterial& material = p_scene.materials[*mesh.material_index];
                 if (!valid_color(material.base_color) ||
                     !std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0.0f ||
-                    material.alpha_cutoff > 1.0f)
+                    material.alpha_cutoff > 1.0f || !std::isfinite(material.metallic) ||
+                    material.metallic < 0.0f || material.metallic > 1.0f ||
+                    !std::isfinite(material.roughness) || material.roughness < 0.0f ||
+                    material.roughness > 1.0f)
                 {
                     result.diagnostic =
-                        "Material base color and alpha cutoff must be finite and in [0, 1].";
+                        "Material base color, metallic/roughness factors, and alpha cutoff must "
+                        "be finite and in [0, 1].";
                     return result;
                 }
                 if (!valid_filter(material.base_color_sampler.min_filter) ||
@@ -254,15 +315,6 @@ namespace Wesd::rendering
                         return result;
                     }
                 }
-                if ((material.metallic != 1.0f || material.roughness != 1.0f) &&
-                    std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
-                              "Metallic-roughness lighting is not implemented; rendering "
-                              "uses unlit base color.") == draw_data.warnings.end())
-                {
-                    draw_data.warnings.push_back(
-                        "Metallic-roughness lighting is not implemented; rendering uses unlit "
-                        "base color.");
-                }
                 if (material.alpha_mode == assets::CpuMaterial::AlphaMode::Blend &&
                     std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
                               "Blended alpha materials are rendered opaque; sorting and blending "
@@ -278,10 +330,11 @@ namespace Wesd::rendering
             {
                 for (const assets::CpuVertex& vertex : mesh.vertices)
                 {
-                    if (!vertex.position.is_finite() || !finite_tex_coord(vertex.tex_coord))
+                    if (!vertex.position.is_finite() || !vertex.normal.is_finite() ||
+                        !finite_tex_coord(vertex.tex_coord))
                     {
                         result.diagnostic =
-                            "Mesh contains a non-finite position or texture coordinate.";
+                            "Mesh contains a non-finite position, normal, or texture coordinate.";
                         return result;
                     }
                     const math::Vector3 world_position = instance.transform.xform(vertex.position);
@@ -293,11 +346,15 @@ namespace Wesd::rendering
                     const float camera_x = world_position.dot(right);
                     const float camera_y = world_position.dot(up);
                     const float camera_z = world_position.dot(backward);
+                    const float light_x = world_position.dot(light_right);
+                    const float light_y = world_position.dot(light_up);
+                    const float light_z = world_position.dot(light_backward);
                     if (!std::isfinite(camera_x) || !std::isfinite(camera_y) ||
-                        !std::isfinite(camera_z))
+                        !std::isfinite(camera_z) || !std::isfinite(light_x) ||
+                        !std::isfinite(light_y) || !std::isfinite(light_z))
                     {
                         result.diagnostic =
-                            "Scene camera projection overflowed for a transformed vertex.";
+                            "Scene camera or light projection overflowed for a transformed vertex.";
                         return result;
                     }
                     min_x = std::min(min_x, camera_x);
@@ -306,6 +363,12 @@ namespace Wesd::rendering
                     max_y = std::max(max_y, camera_y);
                     min_z = std::min(min_z, camera_z);
                     max_z = std::max(max_z, camera_z);
+                    light_min_x = std::min(light_min_x, light_x);
+                    light_max_x = std::max(light_max_x, light_x);
+                    light_min_y = std::min(light_min_y, light_y);
+                    light_max_y = std::max(light_max_y, light_y);
+                    light_min_z = std::min(light_min_z, light_z);
+                    light_max_z = std::max(light_max_z, light_z);
                 }
             }
             has_geometry = true;
@@ -325,10 +388,23 @@ namespace Wesd::rendering
                                            math::epsilon) *
                                   1.1f * p_view.orthographic_scale;
         const float half_depth = std::max(max_z * 0.5f - min_z * 0.5f, math::epsilon) * 1.1f;
+        const float light_center_x = light_min_x * 0.5f + light_max_x * 0.5f;
+        const float light_center_y = light_min_y * 0.5f + light_max_y * 0.5f;
+        const float light_center_z = light_min_z * 0.5f + light_max_z * 0.5f;
+        const float light_half_width =
+            std::max(light_max_x * 0.5f - light_min_x * 0.5f, math::epsilon) * 1.1f;
+        const float light_half_height =
+            std::max(light_max_y * 0.5f - light_min_y * 0.5f, math::epsilon) * 1.1f;
+        const float light_half_depth =
+            std::max(light_max_z * 0.5f - light_min_z * 0.5f, math::epsilon) * 1.1f;
         if (!std::isfinite(center_x) || !std::isfinite(center_y) || !std::isfinite(center_z) ||
-            !std::isfinite(half_height) || !std::isfinite(half_depth))
+            !std::isfinite(half_height) || !std::isfinite(half_depth) ||
+            !std::isfinite(light_center_x) || !std::isfinite(light_center_y) ||
+            !std::isfinite(light_center_z) || !std::isfinite(light_half_width) ||
+            !std::isfinite(light_half_height) || !std::isfinite(light_half_depth))
         {
-            result.diagnostic = "Scene camera bounds exceed the finite projection range.";
+            result.diagnostic =
+                "Scene camera or directional shadow bounds exceed the finite projection range.";
             return result;
         }
 
@@ -341,6 +417,16 @@ namespace Wesd::rendering
                 (camera_x - center_x) / (half_height * p_aspect_ratio),
                 (camera_y - center_y) / half_height,
                 0.5f - (camera_z - center_z) / (2.0f * half_depth)};
+        };
+        const auto project_light_world = [&](const math::Vector3& p_position)
+        {
+            const float light_x = p_position.dot(light_right);
+            const float light_y = p_position.dot(light_up);
+            const float light_z = p_position.dot(light_backward);
+            return std::array<float, 3>{
+                (light_x - light_center_x) / light_half_width,
+                (light_y - light_center_y) / light_half_height,
+                0.5f - (light_z - light_center_z) / (2.0f * light_half_depth)};
         };
 
         std::vector<PrimitiveBatchGroup> batch_groups;
@@ -415,6 +501,7 @@ namespace Wesd::rendering
                 {
                     draw_data.vertices.push_back(
                         {{vertex.position.x, vertex.position.y, vertex.position.z},
+                         {vertex.normal.x, vertex.normal.y, vertex.normal.z},
                          {vertex.tex_coord.x, vertex.tex_coord.y}});
                 }
                 for (std::uint32_t index : mesh.indices)
@@ -427,10 +514,26 @@ namespace Wesd::rendering
             for (const MeshInstance& mesh_instance : transforms)
             {
                 const math::Transform3D& transform = mesh_instance.transform;
+                const float determinant = transform.basis.determinant();
+                if (!std::isfinite(determinant) || std::abs(determinant) <= math::epsilon)
+                {
+                    result.diagnostic =
+                        "A lit mesh instance has a singular or non-finite transform basis.";
+                    return result;
+                }
+                const math::Basis normal_basis = transform.basis.inverse().transposed();
                 const auto clip_origin = project_world(transform.xform({0.0f, 0.0f, 0.0f}));
                 const auto clip_x = project_world(transform.xform({1.0f, 0.0f, 0.0f}));
                 const auto clip_y = project_world(transform.xform({0.0f, 1.0f, 0.0f}));
                 const auto clip_z = project_world(transform.xform({0.0f, 0.0f, 1.0f}));
+                const auto shadow_origin =
+                    project_light_world(transform.xform({0.0f, 0.0f, 0.0f}));
+                const auto shadow_x =
+                    project_light_world(transform.xform({1.0f, 0.0f, 0.0f}));
+                const auto shadow_y =
+                    project_light_world(transform.xform({0.0f, 1.0f, 0.0f}));
+                const auto shadow_z =
+                    project_light_world(transform.xform({0.0f, 0.0f, 1.0f}));
                 RenderInstance instance;
                 instance.clip_transform_x[0] = clip_x[0] - clip_origin[0];
                 instance.clip_transform_x[1] = clip_y[0] - clip_origin[0];
@@ -444,6 +547,21 @@ namespace Wesd::rendering
                 instance.clip_transform_x[3] = clip_origin[0];
                 instance.clip_transform_y[3] = clip_origin[1];
                 instance.clip_transform_z[3] = clip_origin[2];
+                instance.normal_transform_x = {normal_basis.x_axis.x, normal_basis.y_axis.x,
+                                               normal_basis.z_axis.x, 0.0f};
+                instance.normal_transform_y = {normal_basis.x_axis.y, normal_basis.y_axis.y,
+                                               normal_basis.z_axis.y, 0.0f};
+                instance.normal_transform_z = {normal_basis.x_axis.z, normal_basis.y_axis.z,
+                                               normal_basis.z_axis.z, 0.0f};
+                instance.shadow_transform_x = {shadow_x[0] - shadow_origin[0],
+                                               shadow_y[0] - shadow_origin[0],
+                                               shadow_z[0] - shadow_origin[0], shadow_origin[0]};
+                instance.shadow_transform_y = {shadow_x[1] - shadow_origin[1],
+                                               shadow_y[1] - shadow_origin[1],
+                                               shadow_z[1] - shadow_origin[1], shadow_origin[1]};
+                instance.shadow_transform_z = {shadow_x[2] - shadow_origin[2],
+                                               shadow_y[2] - shadow_origin[2],
+                                               shadow_z[2] - shadow_origin[2], shadow_origin[2]};
                 draw_data.instances.push_back(instance);
             }
             draw_data.batches.push_back(batch);
@@ -462,11 +580,25 @@ namespace Wesd::rendering
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data)
     {
         RenderSceneValidation result;
+        const RenderSceneValidation lighting_validation = validate_scene_lighting(p_data.lighting);
+        if (!lighting_validation.succeeded())
+        {
+            result.diagnostic = lighting_validation.diagnostic;
+            return result;
+        }
         if (p_data.vertices.empty() || p_data.indices.empty() || p_data.instances.empty() ||
             p_data.batches.empty())
         {
             result.diagnostic =
                 "Render scene data must contain indexed geometry, instances, and batches.";
+            return result;
+        }
+        const math::Vector3 view_direction{p_data.view_direction[0], p_data.view_direction[1],
+                                           p_data.view_direction[2]};
+        if (!view_direction.is_finite() ||
+            view_direction.length_squared() <= math::epsilon * math::epsilon)
+        {
+            result.diagnostic = "Render scene contains an invalid view direction.";
             return result;
         }
         if (p_data.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -496,24 +628,35 @@ namespace Wesd::rendering
         {
             if (!std::all_of(vertex.position.begin(), vertex.position.end(),
                              [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(vertex.normal.begin(), vertex.normal.end(),
+                             [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(vertex.tex_coord.begin(), vertex.tex_coord.end(),
                              [](float value) { return std::isfinite(value); }))
             {
                 result.diagnostic =
-                    "Render scene contains a non-finite position or texture coordinate.";
+                    "Render scene contains a non-finite position, normal, or texture coordinate.";
                 return result;
             }
         }
         for (const RenderInstance& instance : p_data.instances)
         {
-            if (!std::all_of(instance.clip_transform_x.begin(), instance.clip_transform_x.end(),
-                             [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.clip_transform_y.begin(), instance.clip_transform_y.end(),
-                             [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.clip_transform_z.begin(), instance.clip_transform_z.end(),
-                             [](float value) { return std::isfinite(value); }))
+            const auto finite_transform = [](const std::array<float, 4>& p_transform)
             {
-                result.diagnostic = "Render scene contains a non-finite instance transform.";
+                return std::all_of(p_transform.begin(), p_transform.end(),
+                                   [](float value) { return std::isfinite(value); });
+            };
+            if (!finite_transform(instance.clip_transform_x) ||
+                !finite_transform(instance.clip_transform_y) ||
+                !finite_transform(instance.clip_transform_z) ||
+                !finite_transform(instance.normal_transform_x) ||
+                !finite_transform(instance.normal_transform_y) ||
+                !finite_transform(instance.normal_transform_z) ||
+                !finite_transform(instance.shadow_transform_x) ||
+                !finite_transform(instance.shadow_transform_y) ||
+                !finite_transform(instance.shadow_transform_z))
+            {
+                result.diagnostic =
+                    "Render scene contains a non-finite camera, normal, or shadow transform.";
                 return result;
             }
         }
