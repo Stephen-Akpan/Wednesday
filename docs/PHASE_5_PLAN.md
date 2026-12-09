@@ -3,13 +3,12 @@
 ## Status
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
-and Release. Headless CTest passes 10/10, and all four bounded graphics tests
+and Release. Headless CTest passes 11/11, and all four bounded graphics tests
 pass in each configuration on D3D12 and Vulkan. Those GPU tests exercise
-embedded-texture scene loading, indexed instancing, resize, and sandbox
-startup/shutdown. Their first run exposed a per-frame dynamic instance-buffer
-upload bug; the renderer now maps and uploads the buffer before every scene
-draw. Pixel-level material output and manual interactive controls remain
-unverified.
+embedded-texture scene loading, indexed instancing, compatible primitive
+batching, resize, and sandbox startup/shutdown. The renderer also passes a
+renderer-disabled Debug build and headless suite. Pixel-level material output
+and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -45,10 +44,10 @@ indexed-draw submission, but a draw call does not prove visible pixels. A
 controlled readback/content assertion remains desirable; avoid fragile
 screenshot matching.
 
-The D3D12 and Vulkan local smoke results are useful evidence, but do not replace
-repeatable GPU integration coverage. Textures, a full material model,
-instancing/batching, lighting, shadows, and a render graph were explicitly
-deferred by Phase 4 and are Phase 5 work, not Phase 4 defects.
+The earlier D3D12 and Vulkan smoke results are now supplemented by repeatable
+GPU integration coverage. Textures, a full material model, instancing/batching,
+lighting, shadows, and a render graph were explicitly deferred by Phase 4 and
+are Phase 5 work, not Phase 4 defects.
 
 ## Architecture and invariants
 
@@ -169,13 +168,21 @@ show it is useful; do not assume one batching technique is optimal for every
 asset.
 
 **Current status:** repeated references to the same imported primitive are
-combined into one indexed instanced draw with per-instance transforms. This
-does not yet merge different meshes that share a material; GPU benchmarks and
-visual equivalence checks remain open.
+combined into one indexed instanced draw with per-instance transforms.
+Distinct primitives now share one indexed draw when their material and
+ordered scene-node instance sequence match. A two-primitive textured glTF
+fixture verifies the reduction to one draw per frame on both backends.
+Broader cross-node batching, representative performance benchmarks, and
+pixel-level visual equivalence checks remain open.
 
-**Exit gate:** repeated instances of the same mesh/material use fewer draw
-submissions than per-object rendering, with identical scene output and
-measured benchmark results.
+Headless CTest passes 11/11 in Debug and Release, and all four bounded
+D3D12/Vulkan render and sandbox integrations pass in both configurations.
+The GPU render tests require exactly one indexed draw per frame for the
+two-primitive fixture.
+
+**Exit gate:** representative repeated and compatible primitive workloads
+reduce draw submissions without changing output, backed by measured
+submission/upload benchmarks and pixel-level or equivalent visual checks.
 
 ### 4. Add lighting and shadows
 

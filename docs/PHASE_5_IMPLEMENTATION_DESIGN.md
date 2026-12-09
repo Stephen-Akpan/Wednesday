@@ -53,6 +53,56 @@ input state are runtime-only.
 - Automated sandbox coverage confirms initialization and clean bounded
   shutdown. Manual key, mouse, and focus interaction remains outstanding.
 
+## Material-compatible primitive batching
+
+### Public API and dependencies
+
+- Extend CPU render-scene preparation to concatenate distinct primitive
+  geometries into one indexed batch when they use the same material and the
+  same ordered set of scene-node instances.
+- Preserve per-primitive UVs, local vertex positions, index correctness, and
+  the existing per-instance clip transforms. Rebase indices within each new
+  batch and validate combined vertex/index ranges before GPU upload.
+- Keep batching CPU-only in `wednesday_core`; do not expose Diligent or GLFW
+  types, alter imported asset formats, or merge materials whose indices differ.
+- This is a conservative compatibility rule: separate node-transform
+  sequences remain separate batches. Broader cross-node/material batching and
+  performance claims require a benchmark.
+
+### Ownership, threading, and lifetime
+
+- Scene preparation owns the temporary grouping and produces the same
+  immutable `RenderSceneData` snapshot consumed by the renderer.
+- Existing repeated-mesh instances retain one geometry range and multiple
+  transforms. Compatible distinct primitives share one concatenated geometry
+  range and the matching transform list.
+- GPU buffers, material bindings, and draw submission remain renderer-owned
+  and renderer-thread-only; no serialization or worker-pool changes.
+
+### Serialization impact
+
+No scene or project format changes. Batches are transient prepared render data.
+
+### Verification
+
+- Add CPU cases proving compatible primitives merge and preserve rebased
+  indices, UVs, material, and instance transforms.
+- Prove incompatible materials or node-instance sequences stay separate, and
+  malformed combined ranges still fail validation.
+- Use a two-primitive, same-material glTF fixture in the bounded D3D12/Vulkan
+  render and sandbox tests.
+
+### Verification result
+
+- CPU preparation and importer tests confirm two distinct compatible
+  primitives become one indexed batch with rebased indices; material or
+  instance-sequence mismatches remain separate.
+- The bounded GPU tests use the multi-primitive textured fixture and assert
+  one indexed draw per rendered frame on D3D12 and Vulkan.
+- Headless CTest passes 11/11 and all four D3D12/Vulkan GPU integrations pass
+  in both Debug and Release. The renderer-disabled Debug build also passes
+  headless CTest 11/11.
+
 ## Phase 4 graphics integration and resize probe
 
 ### Public API and dependencies

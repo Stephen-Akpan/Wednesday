@@ -4,6 +4,7 @@
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
 #include "wednesday/core/Logger.hpp"
 #include "wednesday/core/WorkerPool.hpp"
+#include "wednesday/rendering/RenderSceneData.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -131,6 +132,35 @@ namespace Wesd::tests
             workers.shutdown();
         }
 
+        void imports_and_batches_compatible_primitives(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 2);
+
+            auto handle = import_fixture(
+                pipeline, fixture_path("static_two_primitives.gltf"));
+            require(handle.state() == assets::AssetState::Ready,
+                    handle.error() ? handle.error()->message :
+                                     "multi-primitive glTF import did not complete");
+            const auto scene = handle.get();
+            require(scene->meshes.size() == 2 && scene->nodes[1].meshes.size() == 2 &&
+                        scene->meshes[0].material_index == scene->meshes[1].material_index,
+                    "fixture did not import two primitives with a shared material and node");
+
+            const auto prepared = rendering::prepare_static_scene(*scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 1 &&
+                        prepared.data->batches[0].index_count == 6 &&
+                        prepared.data->batches[0].instance_count == 1,
+                    "compatible imported primitives were not submitted as one batch");
+
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
         void importer_reports_unsupported_formats_and_malformed_assets(
             const TestOptions&)
         {
@@ -177,6 +207,8 @@ namespace Wesd::tests
             imports_embedded_triangle_scene });
         r_tests.push_back({ "importer", "glb-and-external-buffer",
             imports_glb_and_external_buffer_assets });
+        r_tests.push_back({ "importer", "material-compatible-primitives",
+            imports_and_batches_compatible_primitives });
         r_tests.push_back({ "importer", "unsupported-and-malformed",
             importer_reports_unsupported_formats_and_malformed_assets });
     }

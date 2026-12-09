@@ -186,6 +186,11 @@ if(BUILD_TESTING)
         COMMAND wednesday import
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.glb"
             --workers 1)
+    add_test(
+        NAME wednesday-import-two-primitives
+        COMMAND wednesday import
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+            --workers 1)
     add_test(NAME wednesday-world-tests COMMAND wednesday test --suite world --workers 1)
     add_test(
         NAME wednesday-validate-fixture
@@ -211,7 +216,7 @@ if(BUILD_TESTING)
             add_test(
                 NAME wednesday-render-${backend}-integration
                 COMMAND wednesday render
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.gltf"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
                     --backend ${backend}
                     --frames 30
                     --workers 1
@@ -221,12 +226,13 @@ if(BUILD_TESTING)
                 wednesday-render-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;${backend}"
+                    PASS_REGULAR_EXPRESSION "Indexed draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
                 NAME wednesday-sandbox-${backend}-integration
                 COMMAND wednesday_renderer_sandbox
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_triangle.gltf"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
                     --backend ${backend}
                     --workers 1
                     --frames 30)
@@ -234,6 +240,7 @@ if(BUILD_TESTING)
                 wednesday-sandbox-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
+                    PASS_REGULAR_EXPRESSION "Indexed draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()

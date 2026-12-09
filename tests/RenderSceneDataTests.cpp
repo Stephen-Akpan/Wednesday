@@ -80,6 +80,63 @@ namespace Wesd::tests
             }
         }
 
+        void batches_primitives_with_matching_material_and_nodes(const TestOptions&)
+        {
+            assets::CpuStaticScene scene = make_triangle_scene();
+            assets::CpuMesh second_mesh = scene.meshes.front();
+            second_mesh.name = "second-primitive";
+            second_mesh.vertices[0].position.x = 2.0f;
+            second_mesh.vertices[1].position.x = 3.0f;
+            second_mesh.vertices[0].tex_coord = {0.25f, 0.75f};
+            scene.meshes.push_back(second_mesh);
+
+            assets::CpuSceneNode first;
+            first.meshes = {0, 1};
+            scene.nodes = {first};
+
+            auto prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            const auto& data = *prepared.data;
+            require(data.batches.size() == 1 && data.batches[0].index_count == 6 &&
+                        data.batches[0].vertex_count == 6 &&
+                        data.batches[0].instance_count == 1,
+                    "compatible primitives from one node were not combined into one draw");
+            require(data.indices == std::vector<std::uint32_t>({0, 1, 2, 3, 4, 5}),
+                    "combined primitive indices were not rebased to their batch vertices");
+            require(data.vertices[3].position[0] == 2.0f &&
+                        data.vertices[3].tex_coord == std::array<float, 2>{0.25f, 0.75f} &&
+                        data.batches[0].material_index == 0,
+                    "combined geometry did not preserve its vertex data or material");
+            require(rendering::validate_render_scene_data(data).succeeded(),
+                    "combined material batch failed GPU submission validation");
+
+            assets::CpuSceneNode second = first;
+            second.local_transform.origin.x = 4.0f;
+            scene.nodes.push_back(second);
+            prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 1 &&
+                        prepared.data->batches[0].instance_count == 2 &&
+                        prepared.data->instances.size() == 2,
+                    "compatible primitives did not retain repeated node instancing");
+
+            scene.materials.push_back({"other-material", {1.0f, 1.0f, 1.0f, 1.0f}});
+            scene.meshes[1].material_index = 1;
+            prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 2,
+                    "primitives with different material indices were merged");
+
+            scene.meshes[1].material_index = 0;
+            scene.nodes = {first, second};
+            scene.nodes[0].meshes = {0};
+            scene.nodes[1].meshes = {1};
+            prepared = rendering::prepare_static_scene(scene, 1.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 2,
+                    "primitives with different node-instance sequences were merged");
+        }
+
         void rejects_invalid_mesh_indices_and_hierarchy(const TestOptions&)
         {
             assets::CpuStaticScene bad_index_scene = make_triangle_scene();
@@ -221,6 +278,8 @@ namespace Wesd::tests
     {
         r_tests.push_back({"render-data", "transformed-mesh-instances",
                            prepares_transformed_mesh_instances_with_bounds_fit});
+        r_tests.push_back({"render-data", "material-compatible-primitive-batching",
+                           batches_primitives_with_matching_material_and_nodes});
         r_tests.push_back({"render-data", "invalid-indices-and-hierarchy",
                            rejects_invalid_mesh_indices_and_hierarchy});
         r_tests.push_back({"render-data", "empty-geometry-and-invalid-camera",

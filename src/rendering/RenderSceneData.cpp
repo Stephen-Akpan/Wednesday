@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace Wesd::rendering
@@ -50,6 +51,19 @@ namespace Wesd::rendering
         {
             return std::isfinite(p_tex_coord.x) && std::isfinite(p_tex_coord.y);
         }
+
+        struct MeshInstance
+        {
+            std::size_t node_index;
+            math::Transform3D transform;
+        };
+
+        struct PrimitiveBatchGroup
+        {
+            std::optional<std::size_t> material_index;
+            std::vector<std::size_t> node_indices;
+            std::vector<std::size_t> mesh_indices;
+        };
     } // namespace
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
@@ -121,9 +135,10 @@ namespace Wesd::rendering
                 return result;
         }
 
-        std::vector<std::vector<math::Transform3D>> mesh_instances(p_scene.meshes.size());
+        std::vector<std::vector<MeshInstance>> mesh_instances(p_scene.meshes.size());
         const auto append_instance = [&](std::size_t p_mesh_index,
-                                         const math::Transform3D& p_transform)
+                                         const math::Transform3D& p_transform,
+                                         std::size_t p_node_index)
         {
             if (p_mesh_index >= p_scene.meshes.size())
             {
@@ -145,7 +160,7 @@ namespace Wesd::rendering
                 result.diagnostic = "Mesh index references a vertex outside its mesh.";
                 return false;
             }
-            mesh_instances[p_mesh_index].push_back(p_transform);
+            mesh_instances[p_mesh_index].push_back({p_node_index, p_transform});
             return true;
         };
 
@@ -156,7 +171,7 @@ namespace Wesd::rendering
                 const assets::CpuSceneNode& node = p_scene.nodes[node_index];
                 for (std::size_t mesh_index : node.meshes)
                 {
-                    if (!append_instance(mesh_index, global_transforms[node_index]))
+                    if (!append_instance(mesh_index, global_transforms[node_index], node_index))
                         return result;
                 }
             }
@@ -165,7 +180,8 @@ namespace Wesd::rendering
         {
             for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
             {
-                if (!append_instance(mesh_index, math::Transform3D{}))
+                if (!append_instance(mesh_index, math::Transform3D{},
+                                     assets::CpuSceneNode::no_parent))
                     return result;
             }
         }
@@ -194,13 +210,7 @@ namespace Wesd::rendering
 
             if (mesh.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
                 mesh.indices.size() > std::numeric_limits<std::uint32_t>::max() ||
-                transforms.size() > std::numeric_limits<std::uint32_t>::max() ||
-                draw_data.vertices.size() >
-                    std::numeric_limits<std::uint32_t>::max() - mesh.vertices.size() ||
-                draw_data.indices.size() >
-                    std::numeric_limits<std::uint32_t>::max() - mesh.indices.size() ||
-                draw_data.instances.size() >
-                    std::numeric_limits<std::uint32_t>::max() - transforms.size())
+                transforms.size() > std::numeric_limits<std::uint32_t>::max())
             {
                 result.diagnostic =
                     "Prepared scene exceeds the 32-bit vertex, index, or instance limit.";
@@ -264,7 +274,7 @@ namespace Wesd::rendering
                 }
             }
 
-            for (const math::Transform3D& transform : transforms)
+            for (const MeshInstance& instance : transforms)
             {
                 for (const assets::CpuVertex& vertex : mesh.vertices)
                 {
@@ -274,7 +284,7 @@ namespace Wesd::rendering
                             "Mesh contains a non-finite position or texture coordinate.";
                         return result;
                     }
-                    const math::Vector3 world_position = transform.xform(vertex.position);
+                    const math::Vector3 world_position = instance.transform.xform(vertex.position);
                     if (!world_position.is_finite())
                     {
                         result.diagnostic = "Transformed vertex position is non-finite.";
@@ -333,6 +343,9 @@ namespace Wesd::rendering
                 0.5f - (camera_z - center_z) / (2.0f * half_depth)};
         };
 
+        std::vector<PrimitiveBatchGroup> batch_groups;
+        std::map<std::pair<std::optional<std::size_t>, std::vector<std::size_t>>, std::size_t>
+            group_indices;
         for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
         {
             const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
@@ -340,26 +353,80 @@ namespace Wesd::rendering
             if (transforms.empty() || mesh.vertices.empty() || mesh.indices.empty())
                 continue;
 
+            std::vector<std::size_t> node_indices;
+            node_indices.reserve(transforms.size());
+            for (const MeshInstance& instance : transforms)
+                node_indices.push_back(instance.node_index);
+            auto [group, inserted] =
+                group_indices.emplace(std::make_pair(mesh.material_index, node_indices),
+                                      batch_groups.size());
+            if (inserted)
+                batch_groups.push_back({mesh.material_index, std::move(node_indices), {}});
+            batch_groups[group->second].mesh_indices.push_back(mesh_index);
+        }
+
+        for (const PrimitiveBatchGroup& group : batch_groups)
+        {
+            std::size_t vertex_count = 0;
+            std::size_t index_count = 0;
+            for (std::size_t mesh_index : group.mesh_indices)
+            {
+                const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
+                if (mesh.vertices.size() >
+                        std::numeric_limits<std::uint32_t>::max() - vertex_count ||
+                    mesh.indices.size() >
+                        std::numeric_limits<std::uint32_t>::max() - index_count)
+                {
+                    result.diagnostic =
+                        "Prepared material batch exceeds the 32-bit vertex or index limit.";
+                    return result;
+                }
+                vertex_count += mesh.vertices.size();
+                index_count += mesh.indices.size();
+            }
+
+            const auto& transforms = mesh_instances[group.mesh_indices.front()];
+            if (draw_data.vertices.size() >
+                    std::numeric_limits<std::uint32_t>::max() - vertex_count ||
+                draw_data.indices.size() >
+                    std::numeric_limits<std::uint32_t>::max() - index_count ||
+                transforms.size() > std::numeric_limits<std::uint32_t>::max() ||
+                draw_data.instances.size() >
+                    std::numeric_limits<std::uint32_t>::max() - transforms.size())
+            {
+                result.diagnostic =
+                    "Prepared scene exceeds the 32-bit vertex, index, or instance limit.";
+                return result;
+            }
+
             RenderBatch batch;
             batch.first_index = static_cast<std::uint32_t>(draw_data.indices.size());
-            batch.index_count = static_cast<std::uint32_t>(mesh.indices.size());
             batch.base_vertex = static_cast<std::uint32_t>(draw_data.vertices.size());
-            batch.vertex_count = static_cast<std::uint32_t>(mesh.vertices.size());
+            batch.vertex_count = static_cast<std::uint32_t>(vertex_count);
             batch.first_instance = static_cast<std::uint32_t>(draw_data.instances.size());
             batch.instance_count = static_cast<std::uint32_t>(transforms.size());
-            batch.material_index = mesh.material_index;
+            batch.material_index = group.material_index;
 
-            for (const assets::CpuVertex& vertex : mesh.vertices)
+            std::size_t relative_vertex_base = 0;
+            for (std::size_t mesh_index : group.mesh_indices)
             {
-                draw_data.vertices.push_back(
-                    {{vertex.position.x, vertex.position.y, vertex.position.z},
-                     {vertex.tex_coord.x, vertex.tex_coord.y}});
+                const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
+                for (const assets::CpuVertex& vertex : mesh.vertices)
+                {
+                    draw_data.vertices.push_back(
+                        {{vertex.position.x, vertex.position.y, vertex.position.z},
+                         {vertex.tex_coord.x, vertex.tex_coord.y}});
+                }
+                for (std::uint32_t index : mesh.indices)
+                    draw_data.indices.push_back(
+                        static_cast<std::uint32_t>(relative_vertex_base + index));
+                relative_vertex_base += mesh.vertices.size();
             }
-            draw_data.indices.insert(draw_data.indices.end(), mesh.indices.begin(),
-                                     mesh.indices.end());
+            batch.index_count = static_cast<std::uint32_t>(index_count);
 
-            for (const math::Transform3D& transform : transforms)
+            for (const MeshInstance& mesh_instance : transforms)
             {
+                const math::Transform3D& transform = mesh_instance.transform;
                 const auto clip_origin = project_world(transform.xform({0.0f, 0.0f, 0.0f}));
                 const auto clip_x = project_world(transform.xform({1.0f, 0.0f, 0.0f}));
                 const auto clip_y = project_world(transform.xform({0.0f, 1.0f, 0.0f}));

@@ -23,8 +23,9 @@ and its games is not a goal.
   mouse and focus events.
 - **Renderer sandbox:** optional DiligentCore renderer with D3D12 and Vulkan
   backends. It imports static scenes, draws base-color textures and factors,
-  supports glTF sampler settings and alpha masking, and instances repeated
-  references to the same primitive.
+  supports glTF sampler settings and alpha masking, instances repeated
+  references to the same primitive, and batches compatible same-material
+  primitives that share a node-instance sequence.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 
@@ -123,6 +124,6 @@ Detailed decisions, scope, and verification notes:
 
 Recent Windows x64 verification includes Debug and Release headless builds,
 the complete CTest suite, and bounded D3D12/Vulkan render and sandbox tests.
-The GPU tests verify startup, scene submission, resize, and clean shutdown;
-they do not yet check rendered pixels. Manual interactive input checks also
-remain to be done.
+The GPU tests verify startup, one draw for compatible primitives, resize, and
+clean shutdown; they do not yet check rendered pixels or performance
+benchmarks. Manual interactive input checks also remain to be done.
