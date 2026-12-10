@@ -3,11 +3,9 @@
 ## Status
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
-and Release. The complete Debug and Release CTest suites pass, including the
-bird GLB import test and bounded D3D12/Vulkan render, benchmark, and sandbox
-integrations. The renderer-disabled Debug build and headless suite also pass.
-GPU checks cover main and shadow draw submission, but pixel-level lighting
-output and manual interactive controls remain unverified.
+and Release. Bounded GPU integrations cover the bird and katana assets on
+D3D12/Vulkan, including render and benchmark runs. Pixel-level lighting output
+and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -103,8 +101,8 @@ Phase 4 defects.
 
 The labelled integration mode, deterministic resize exercise, and
 environment-unavailable skip reporting are implemented. Optional-renderer
-Debug and Release builds completed. All six bounded graphics tests (render,
-benchmark, and sandbox for each of D3D12 and Vulkan) pass on the current
+Debug and Release builds completed. The ten bounded graphics tests (bird and
+katana render/benchmark, plus sandbox for D3D12 and Vulkan) pass on the current
 Windows machine. Pixel-level output verification is still desirable without
 relying on brittle screenshot comparison.
 
@@ -147,13 +145,14 @@ metallic-roughness inputs needed for a basic physically based material, then
 support alpha modes deliberately rather than enabling blending globally.
 Document unsupported inputs and color-space conversion.
 
-**Current status:** base-color factors and sRGB textures are uploaded and
-sampled; glTF min/mag filtering and U/V wrap modes are retained; opaque and
-alpha-mask rendering are implemented. Metallic/roughness factors now feed a
-Cook-Torrance/GGX material path. Metallic-roughness textures and alpha blending
-remain unsupported and are reported. Importer/material tests and bounded
-D3D12/Vulkan GPU integrations pass in Debug and Release. Pixel-level output
-verification remains outstanding.
+**Current status:** base-color factors and sRGB textures plus linear
+metallic-roughness textures are uploaded and sampled; glTF filtering and
+address modes are retained; opaque and alpha-mask rendering are implemented.
+The Cook-Torrance/GGX path multiplies metallic by the texture blue channel and
+roughness by green. The katana fixture has seven primitives sharing these
+material inputs and is included in bounded render/benchmark integrations on
+both backends. Normal/occlusion/emissive textures and alpha blending remain
+unsupported and are reported. Pixel-level output verification remains open.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -179,7 +178,7 @@ instance upload payload sizes. Backend-labelled GPU tests validate the reported
 draw totals. Broader cross-node batching, representative baseline measurements,
 and pixel-level visual equivalence checks remain open.
 
-Headless CTest and all six bounded D3D12/Vulkan render, benchmark, and sandbox
+Headless CTest and all ten bounded D3D12/Vulkan render, benchmark, and sandbox
 integrations pass in Debug and Release.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
@@ -208,9 +207,9 @@ as light counts increase.
 **Current status:** one configurable directional light and ambient term are
 implemented with metallic/roughness factor shading and one 1024x1024
 directional shadow map using 3x3 PCF. The shadow projection fits prepared
-scene bounds, and the bird fixture exercises the textured material path on
-D3D12 and Vulkan. Debug and Release GPU integrations verify shadow draw
-submission. Pixel-level lighting/shadow validation, multiple lights,
+scene bounds. The bird and katana fixtures exercise textured paths on D3D12
+and Vulkan. GPU integrations verify shadow draw submission and material
+resource creation. Pixel-level lighting/shadow validation, multiple lights,
 Forward+ culling, and light-count benchmarking remain open; the exit gate is
 not yet complete.
 

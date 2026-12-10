@@ -262,6 +262,8 @@ struct PSOutput
 
 Texture2D BaseColorTexture;
 SamplerState BaseColorSampler;
+Texture2D MetallicRoughnessTexture;
+SamplerState MetallicRoughnessSampler;
 Texture2D DirectionalShadowMap;
 SamplerState DirectionalShadowSampler;
 
@@ -272,6 +274,7 @@ cbuffer MaterialConstants
     uint AlphaMode;
     float Metallic;
     float Roughness;
+    uint HasMetallicRoughnessTexture;
 };
 
 cbuffer LightingConstants
@@ -311,19 +314,28 @@ void main(in PSInput Input, out PSOutput Output)
     float3 normal = normalize(Input.Normal);
     float3 view = normalize(ViewDirection.xyz);
     float3 light = normalize(DirectionToLightAndIntensity.xyz);
+    float metallic = Metallic;
+    float roughness = Roughness;
+    if (HasMetallicRoughnessTexture != 0)
+    {
+        float4 metallic_roughness =
+            MetallicRoughnessTexture.Sample(MetallicRoughnessSampler, Input.TexCoord);
+        metallic *= metallic_roughness.b;
+        roughness *= metallic_roughness.g;
+    }
     float normal_light = saturate(dot(normal, light));
     float normal_view = max(saturate(dot(normal, view)), 0.0001);
     float3 halfway = normalize(view + light);
     float normal_half = saturate(dot(normal, halfway));
     float view_half = saturate(dot(view, halfway));
-    float3 reflectance = lerp(float3(0.04, 0.04, 0.04), Color.rgb, Metallic);
+    float3 reflectance = lerp(float3(0.04, 0.04, 0.04), Color.rgb, metallic);
     float3 fresnel = FresnelSchlick(view_half, reflectance);
-    float distribution = DistributionGGX(normal_half, Roughness);
-    float geometry = GeometrySchlickGGX(normal_view, Roughness) *
-                     GeometrySchlickGGX(max(normal_light, 0.0001), Roughness);
+    float distribution = DistributionGGX(normal_half, roughness);
+    float geometry = GeometrySchlickGGX(normal_view, roughness) *
+                     GeometrySchlickGGX(max(normal_light, 0.0001), roughness);
     float3 specular = distribution * geometry * fresnel /
                       max(4.0 * normal_view * max(normal_light, 0.0001), 0.0001);
-    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - Metallic);
+    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - metallic);
     float3 diffuse = diffuse_weight * Color.rgb / 3.14159265;
     float shadow = 1.0;
     if (ShadowParameters.x >= 0.5 && Input.ShadowPosition.w > 0.0)
@@ -352,7 +364,7 @@ void main(in PSInput Input, out PSOutput Output)
             shadow /= 9.0;
         }
     }
-    float3 ambient = AmbientColor.rgb * Color.rgb * (1.0 - Metallic);
+    float3 ambient = AmbientColor.rgb * Color.rgb * (1.0 - metallic);
     float3 direct = (diffuse + specular) * DirectionalColor.rgb *
                     DirectionToLightAndIntensity.w * normal_light * shadow;
     Output.Color = float4(ambient + direct, Color.a);
@@ -523,8 +535,10 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             std::uint32_t alpha_mode = 0;
             float metallic = 1.0f;
             float roughness = 1.0f;
+            std::uint32_t has_metallic_roughness_texture = 0;
+            std::array<std::uint32_t, 3> padding{};
         };
-        static_assert(sizeof(MaterialConstants) == 32);
+        static_assert(sizeof(MaterialConstants) == 48);
 
         constexpr Diligent::Uint32 shadow_map_resolution = 1024;
         constexpr float shadow_depth_bias = 0.0015f;
@@ -543,6 +557,7 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
         {
             Diligent::RefCntAutoPtr<Diligent::IBuffer> constants;
             Diligent::RefCntAutoPtr<Diligent::ISampler> sampler;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> metallic_roughness_sampler;
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> binding;
         };
 
@@ -556,16 +571,18 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_srv;
             Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_depth_dsv;
             Diligent::RefCntAutoPtr<Diligent::ISampler> shadow_sampler;
-            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> images;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> srgb_images;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> linear_images;
             std::vector<MaterialGpuResources> materials;
             MaterialGpuResources default_material;
         };
 
-        bool create_srgb_texture(Diligent::IRenderDevice* p_device,
-                                 const assets::CpuImage& p_image, const char* p_name,
-                                 Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
-                                 std::uint64_t& r_upload_bytes,
-                                 std::string& r_diagnostic)
+        bool create_texture(Diligent::IRenderDevice* p_device,
+                            const assets::CpuImage& p_image, const char* p_name,
+                            bool p_srgb,
+                            Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
+                            std::uint64_t& r_upload_bytes,
+                            std::string& r_diagnostic)
         {
             const std::uint64_t pixel_count =
                 static_cast<std::uint64_t>(p_image.width) * p_image.height;
@@ -613,7 +630,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             description.Width = p_image.width;
             description.Height = p_image.height;
             description.MipLevels = 1;
-            description.Format = Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB;
+            description.Format = p_srgb ? Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB
+                                         : Diligent::TEX_FORMAT_RGBA8_UNORM;
             description.BindFlags = Diligent::BIND_SHADER_RESOURCE;
             description.Usage = Diligent::USAGE_IMMUTABLE;
             Diligent::TextureSubResData subresource{
@@ -799,10 +817,12 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
         bool create_material_gpu_resources(
             Diligent::IRenderDevice* p_device, Diligent::IPipelineState* p_pipeline,
             Diligent::ITextureView* p_texture_view,
+            Diligent::ITextureView* p_metallic_roughness_view,
             Diligent::IBuffer* p_lighting_buffer,
             Diligent::ITextureView* p_shadow_map_view,
             Diligent::ISampler* p_shadow_sampler,
             const assets::CpuTextureSampler& p_sampler_description,
+            const assets::CpuTextureSampler& p_metallic_roughness_sampler_description,
             const assets::CpuMaterial* p_material, MaterialGpuResources& r_resources,
             std::string& r_diagnostic)
         {
@@ -818,6 +838,18 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 r_diagnostic = "DiligentCore failed to create a material sampler.";
                 return false;
             }
+            if (!configure_sampler(p_metallic_roughness_sampler_description,
+                                   sampler_description))
+            {
+                r_diagnostic = "Material has an invalid metallic-roughness sampler.";
+                return false;
+            }
+            p_device->CreateSampler(sampler_description, &r_resources.metallic_roughness_sampler);
+            if (!r_resources.metallic_roughness_sampler)
+            {
+                r_diagnostic = "DiligentCore failed to create a metallic-roughness sampler.";
+                return false;
+            }
 
             MaterialConstants constants;
             if (p_material != nullptr)
@@ -826,6 +858,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 constants.alpha_cutoff = p_material->alpha_cutoff;
                 constants.metallic = p_material->metallic;
                 constants.roughness = p_material->roughness;
+                constants.has_metallic_roughness_texture =
+                    p_material->metallic_roughness_image ? 1U : 0U;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:
@@ -858,6 +892,12 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             auto* sampler_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "BaseColorSampler");
+            auto* metallic_roughness_texture_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "MetallicRoughnessTexture");
+            auto* metallic_roughness_sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "MetallicRoughnessSampler");
             auto* constants_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "MaterialConstants");
@@ -871,9 +911,12 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "DirectionalShadowSampler");
             if (texture_variable == nullptr || sampler_variable == nullptr ||
+                metallic_roughness_texture_variable == nullptr ||
+                metallic_roughness_sampler_variable == nullptr ||
                 constants_variable == nullptr || lighting_variable == nullptr ||
                 shadow_map_variable == nullptr || shadow_sampler_variable == nullptr ||
-                p_texture_view == nullptr || p_lighting_buffer == nullptr ||
+                p_texture_view == nullptr || p_metallic_roughness_view == nullptr ||
+                p_lighting_buffer == nullptr ||
                 p_shadow_map_view == nullptr || p_shadow_sampler == nullptr)
             {
                 r_diagnostic = "Material shader resources do not match the scene pipeline layout.";
@@ -881,6 +924,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             }
             texture_variable->Set(p_texture_view);
             sampler_variable->Set(r_resources.sampler);
+            metallic_roughness_texture_variable->Set(p_metallic_roughness_view);
+            metallic_roughness_sampler_variable->Set(r_resources.metallic_roughness_sampler);
             constants_variable->Set(r_resources.constants);
             lighting_variable->Set(p_lighting_buffer);
             shadow_map_variable->Set(p_shadow_map_view);
@@ -902,10 +947,12 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             {
                 return false;
             }
-            r_resources.images.resize(p_scene.images.size());
+            r_resources.srgb_images.resize(p_scene.images.size());
+            r_resources.linear_images.resize(p_scene.images.size());
             r_resources.materials.resize(p_scene.materials.size());
             std::vector<bool> used_materials(p_scene.materials.size(), false);
-            std::vector<bool> used_images(p_scene.images.size(), false);
+            std::vector<bool> used_srgb_images(p_scene.images.size(), false);
+            std::vector<bool> used_linear_images(p_scene.images.size(), false);
             for (const RenderBatch& batch : p_render_data.batches)
             {
                 if (!batch.material_index)
@@ -916,15 +963,26 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                     return false;
                 }
                 used_materials[*batch.material_index] = true;
-                const auto image_index = p_scene.materials[*batch.material_index].base_color_image;
-                if (image_index)
+                const assets::CpuMaterial& material =
+                    p_scene.materials[*batch.material_index];
+                if (material.base_color_image)
                 {
-                    if (*image_index >= p_scene.images.size())
+                    if (*material.base_color_image >= p_scene.images.size())
                     {
                         r_diagnostic = "Material references an invalid base-color image.";
                         return false;
                     }
-                    used_images[*image_index] = true;
+                    used_srgb_images[*material.base_color_image] = true;
+                }
+                if (material.metallic_roughness_image)
+                {
+                    if (*material.metallic_roughness_image >= p_scene.images.size())
+                    {
+                        r_diagnostic =
+                            "Material references an invalid metallic-roughness image.";
+                        return false;
+                    }
+                    used_linear_images[*material.metallic_roughness_image] = true;
                 }
             }
 
@@ -934,21 +992,27 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             white_image.height = 1;
             white_image.channels = 4;
             white_image.pixels.assign(white_pixel.begin(), white_pixel.end());
-            if (!create_srgb_texture(p_device, white_image, "Wednesday white texture",
-                                     r_resources.white_texture, r_texture_upload_bytes,
-                                     r_diagnostic))
+            if (!create_texture(p_device, white_image, "Wednesday white texture", false,
+                                r_resources.white_texture, r_texture_upload_bytes, r_diagnostic))
             {
                 return false;
             }
             for (std::size_t image_index = 0; image_index < p_scene.images.size(); ++image_index)
             {
-                if (used_images[image_index] &&
-                    !create_srgb_texture(p_device, p_scene.images[image_index],
-                                         p_scene.images[image_index].name.empty()
-                                             ? "Wednesday scene texture"
-                                             : p_scene.images[image_index].name.c_str(),
-                                         r_resources.images[image_index], r_texture_upload_bytes,
-                                         r_diagnostic))
+                const char* image_name = p_scene.images[image_index].name.empty()
+                    ? "Wednesday scene texture"
+                    : p_scene.images[image_index].name.c_str();
+                if (used_srgb_images[image_index] &&
+                    !create_texture(p_device, p_scene.images[image_index], image_name, true,
+                                    r_resources.srgb_images[image_index],
+                                    r_texture_upload_bytes, r_diagnostic))
+                {
+                    return false;
+                }
+                if (used_linear_images[image_index] &&
+                    !create_texture(p_device, p_scene.images[image_index], image_name, false,
+                                    r_resources.linear_images[image_index],
+                                    r_texture_upload_bytes, r_diagnostic))
                 {
                     return false;
                 }
@@ -963,16 +1027,26 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 Diligent::ITextureView* texture_view =
                     r_resources.white_texture->GetDefaultView(
                         Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                Diligent::ITextureView* metallic_roughness_view =
+                    r_resources.white_texture->GetDefaultView(
+                        Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 if (material.base_color_image)
                 {
-                    texture_view = r_resources.images[*material.base_color_image]
+                    texture_view = r_resources.srgb_images[*material.base_color_image]
                                        ->GetDefaultView(
                                            Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 }
+                if (material.metallic_roughness_image)
+                {
+                    metallic_roughness_view =
+                        r_resources.linear_images[*material.metallic_roughness_image]
+                            ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                }
                 if (!create_material_gpu_resources(
-                        p_device, p_pipeline, texture_view, r_resources.lighting_constants,
-                        r_resources.shadow_map_srv, r_resources.shadow_sampler,
-                        material.base_color_sampler, &material,
+                        p_device, p_pipeline, texture_view, metallic_roughness_view,
+                        r_resources.lighting_constants, r_resources.shadow_map_srv,
+                        r_resources.shadow_sampler, material.base_color_sampler,
+                        material.metallic_roughness_sampler, &material,
                         r_resources.materials[material_index], r_diagnostic))
                 {
                     return false;
@@ -983,8 +1057,10 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             return create_material_gpu_resources(
                 p_device, p_pipeline,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
+                r_resources.white_texture->GetDefaultView(
+                    Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 r_resources.lighting_constants, r_resources.shadow_map_srv,
-                r_resources.shadow_sampler, default_sampler, nullptr,
+                r_resources.shadow_sampler, default_sampler, default_sampler, nullptr,
                 r_resources.default_material, r_diagnostic);
         }
 

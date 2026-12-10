@@ -294,27 +294,42 @@ namespace Wesd::rendering
                         "be finite and in [0, 1].";
                     return result;
                 }
-                if (!valid_filter(material.base_color_sampler.min_filter) ||
-                    !valid_filter(material.base_color_sampler.mag_filter) ||
-                    !valid_address_mode(material.base_color_sampler.wrap_s) ||
-                    !valid_address_mode(material.base_color_sampler.wrap_t))
+                const auto valid_sampler = [&](const assets::CpuTextureSampler& p_sampler)
                 {
-                    result.diagnostic = "Material base-color sampler contains an invalid mode.";
+                    return valid_filter(p_sampler.min_filter) &&
+                        valid_filter(p_sampler.mag_filter) &&
+                        valid_address_mode(p_sampler.wrap_s) &&
+                        valid_address_mode(p_sampler.wrap_t);
+                };
+                if (!valid_sampler(material.base_color_sampler) ||
+                    !valid_sampler(material.metallic_roughness_sampler))
+                {
+                    result.diagnostic = "Material texture sampler contains an invalid mode.";
                     return result;
                 }
-                if (material.base_color_image)
+                const auto validate_image = [&](const std::optional<std::size_t>& p_image_index,
+                                                const char* p_slot_name)
                 {
-                    if (*material.base_color_image >= p_scene.images.size())
+                    if (!p_image_index)
+                        return true;
+                    if (*p_image_index >= p_scene.images.size())
                     {
-                        result.diagnostic = "Material image index is outside the image array.";
-                        return result;
+                        result.diagnostic =
+                            std::string("Material ") + p_slot_name +
+                            " image index is outside the image array.";
+                        return false;
                     }
-                    if (!valid_image(p_scene.images[*material.base_color_image]))
+                    if (!valid_image(p_scene.images[*p_image_index]))
                     {
-                        result.diagnostic = "Material base-color image data is invalid.";
-                        return result;
+                        result.diagnostic =
+                            std::string("Material ") + p_slot_name + " image data is invalid.";
+                        return false;
                     }
-                }
+                    return true;
+                };
+                if (!validate_image(material.base_color_image, "base-color") ||
+                    !validate_image(material.metallic_roughness_image, "metallic-roughness"))
+                    return result;
                 if (material.alpha_mode == assets::CpuMaterial::AlphaMode::Blend &&
                     std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
                               "Blended alpha materials are rendered opaque; sorting and blending "

@@ -23,7 +23,8 @@ and its games is not a goal.
   mouse and focus events.
 - **Renderer sandbox:** optional DiligentCore renderer with D3D12 and Vulkan
   backends. It imports static scenes, draws base-color textures and factors,
-  supports glTF sampler settings and alpha masking, instances repeated
+  samples linear metallic-roughness textures and factors, supports glTF sampler
+  settings and alpha masking, instances repeated
   references to the same primitive, and batches compatible same-material
   primitives that share a node-instance sequence. Its current lighting path
   supports metallic/roughness factors, ambient plus one directional light,
@@ -34,15 +35,21 @@ and its games is not a goal.
   instance counts, CPU preparation/submission time, and scene upload payloads.
 
 The renderer's first lighting slice uses Cook-Torrance/GGX shading with
-metallic/roughness factors, one ambient and directional light, and a 1024x1024
-directional shadow map with 3x3 PCF filtering. Missing glTF vertex normals are
-generated from triangle geometry. Metallic-roughness textures, normal,
-occlusion, and emissive maps, punctual glTF lights, multiple lights, alpha
-blending, animation, skinning, and editor features remain unsupported. GPU
-integration tests verify rendering and shadow draw submission on D3D12 and
-Vulkan; pixel-level lighting correctness has not yet been verified. See the
-[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
-[lighting design](docs/PHASE_5_LIGHTING_DESIGN.md) for current scope and gaps.
+metallic/roughness factors and linear metallic-roughness textures, one ambient
+and directional light, and a 1024x1024 directional shadow map with 3x3 PCF
+filtering. Missing glTF vertex normals are generated from triangle geometry.
+Normal, occlusion, and emissive maps, punctual glTF lights, multiple lights,
+alpha blending, animation, skinning, and editor features remain unsupported.
+The katana fixture exercises seven primitives and base-color/metallic-
+roughness texture uploads on both backends; its normal map is explicitly
+reported as unsupported. GPU tests verify resource creation and draw
+submission, not pixel-level shading correctness. See the [Phase 5 renderer
+plan](docs/PHASE_5_PLAN.md), [lighting design](docs/PHASE_5_LIGHTING_DESIGN.md),
+and [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md) for current scope.
+
+The katana test asset is “Damascus Steel Katana” by AtaTan, from
+[Sketchfab](https://sketchfab.com/3d-models/damascus-steel-katana-8a5a61d8876d4e85b6b776af2565da88),
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Build and test
 

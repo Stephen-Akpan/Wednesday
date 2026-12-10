@@ -16,9 +16,11 @@ and directional shadow implementation were inspected as behavioral and API
 references, not copied as a design constraint.
 
 The initial supported material subset is glTF base-color factor/texture plus
-metallic and roughness factors. Metallic-roughness textures, normal/occlusion/
-emissive maps, punctual lights from glTF, blended alpha, and multiple lights
-remain unsupported and must stay explicit in diagnostics/documentation.
+metallic and roughness factors. The katana fixture has since driven support
+for linear metallic-roughness textures (blue metallic, green roughness).
+Normal/occlusion/emissive maps, punctual lights from glTF, blended alpha, and
+multiple lights remain unsupported and must stay explicit in
+diagnostics/documentation.
 
 ## Public API and data flow
 
@@ -55,8 +57,11 @@ impact. Unsupported maps are not silently sampled as if they were present.
 - Add CPU tests for normal preservation, inverse-transpose transforms under
   non-uniform scale, light-space bounds, and invalid light/transform inputs.
 - Add a headless CTest import check for `bird.glb`.
-- Use `bird.glb` in the bounded D3D12/Vulkan render and benchmark integrations;
-  retain the small fixture for sandbox lifecycle tests.
+- Add the katana as a material-rich import and render fixture; its
+  metallic-roughness map must remain linear and its unsupported normal map
+  must be diagnosed.
+- Use `bird.glb` and the katana in bounded D3D12/Vulkan render and benchmark
+  integrations; retain the small fixture for sandbox lifecycle tests.
 - Build and run the headless suite with rendering disabled, then Debug and
   Release renderer builds and bounded D3D12/Vulkan tests.
 - Record pixel-level readback as a follow-up if it can be implemented without
@@ -66,16 +71,18 @@ impact. Unsupported maps are not silently sampled as if they were present.
 ## Implementation and verification status
 
 Implemented: the importer generates area-weighted vertex normals when a glTF
-primitive has no `NORMAL` attribute; CPU scene preparation applies
-inverse-transpose normal transforms and fits the directional shadow projection
-to scene bounds. The renderer uses Cook-Torrance/GGX factor shading, ambient
-and one directional light, plus a 1024x1024 R32 shadow target with depth
-testing and 3x3 PCF sampling. Lighting constants are remapped for each frame
-because Diligent dynamic-buffer contents are frame-scoped.
+primitive has no `NORMAL` attribute and imports metallic-roughness texture
+slots/samplers. CPU scene preparation applies inverse-transpose normal
+transforms and fits the directional shadow projection to scene bounds. The
+renderer samples the metallic-roughness map's blue/green channels as linear
+metallic/roughness multipliers. It uses Cook-Torrance/GGX factor shading,
+ambient and one directional light, plus a 1024x1024 R32 shadow target with
+depth testing and 3x3 PCF sampling. Lighting constants are remapped for each
+frame because Diligent dynamic-buffer contents are frame-scoped.
 
-The bird import/CPU tests and the bounded D3D12/Vulkan render and benchmark
-integrations pass in Debug and Release. The renderer-disabled Debug build and
-headless tests pass as well. GPU assertions cover draw submission and resource
-startup; they do not prove pixel-level lighting or shadow correctness.
-Metallic-roughness textures, normal/occlusion/emissive maps, punctual glTF
-lights, multiple lights, and alpha blending remain unsupported.
+The bird and katana import/CPU tests and bounded D3D12/Vulkan render and
+benchmark integrations cover the base-color and metallic-roughness material
+resources. GPU assertions cover draw submission and resource startup; they do
+not prove pixel-level lighting or shadow correctness. Normal/occlusion/emissive
+maps, punctual glTF lights, multiple lights, and alpha blending remain
+unsupported.

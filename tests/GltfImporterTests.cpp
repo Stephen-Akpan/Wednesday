@@ -6,6 +6,7 @@
 #include "wednesday/core/WorkerPool.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -148,6 +149,62 @@ namespace Wesd::tests
             workers.shutdown();
         }
 
+        void imports_katana_pbr_textures_for_lit_rendering(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 1);
+
+            const auto handle = import_fixture(
+                pipeline, fixture_path("damascus_steel_katana.glb"));
+            require(handle.state() == assets::AssetState::Ready,
+                    handle.error() ? handle.error()->message
+                                   : "katana GLB import did not complete");
+            const auto scene = handle.get();
+            require(scene->meshes.size() == 7 && scene->nodes.size() == 17 &&
+                        scene->materials.size() == 1 && scene->images.size() == 3,
+                    "katana GLB geometry or material inventory differs from the fixture");
+            const assets::CpuMaterial& material = scene->materials[0];
+            require(material.base_color_image == 0 &&
+                        material.metallic_roughness_image == 1 &&
+                        material.metallic_roughness_sampler.min_filter ==
+                            assets::CpuTextureFilter::Linear &&
+                        material.metallic_roughness_sampler.mag_filter ==
+                            assets::CpuTextureFilter::Linear &&
+                        material.metallic_roughness_sampler.wrap_s ==
+                            assets::CpuTextureAddressMode::Repeat &&
+                        material.metallic_roughness_sampler.wrap_t ==
+                            assets::CpuTextureAddressMode::Repeat,
+                    "katana base-color or metallic-roughness material data was not imported");
+            require(scene->images[1].width > 0 && scene->images[1].height > 0 &&
+                        !scene->images[1].pixels.empty(),
+                    "katana metallic-roughness texture did not decode");
+            require(std::any_of(scene->warnings.begin(), scene->warnings.end(),
+                                [](const std::string& warning)
+                                {
+                                    return warning.find("unsupported normal") !=
+                                        std::string::npos;
+                                }),
+                    "unsupported katana normal map was not reported");
+
+            for (const assets::CpuMesh& mesh : scene->meshes)
+            {
+                require(mesh.material_index == 0 && !mesh.indices.empty(),
+                        "katana primitive did not retain the shared material and indices");
+            }
+            const auto prepared = rendering::prepare_static_scene(*scene, 16.0f / 9.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->batches.size() == 7,
+                    "katana primitive instances did not retain their separate node transforms");
+            require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
+                    "katana PBR material did not produce valid render data");
+
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
         void imports_glb_and_external_buffer_assets(const TestOptions&)
         {
             std::ostringstream log_output;
@@ -252,6 +309,8 @@ namespace Wesd::tests
             imports_embedded_triangle_scene });
         r_tests.push_back({ "importer", "bird-lit-render-fixture",
             imports_bird_model_for_lit_rendering });
+        r_tests.push_back({ "importer", "katana-pbr-texture-fixture",
+            imports_katana_pbr_textures_for_lit_rendering });
         r_tests.push_back({ "importer", "glb-and-external-buffer",
             imports_glb_and_external_buffer_assets });
         r_tests.push_back({ "importer", "material-compatible-primitives",

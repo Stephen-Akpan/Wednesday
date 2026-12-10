@@ -201,6 +201,16 @@ if(BUILD_TESTING)
         PROPERTIES
             LABELS "assets;integration"
             PASS_REGULAR_EXPRESSION "Vertices: 24968")
+    add_test(
+        NAME wednesday-import-katana
+        COMMAND wednesday import
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/damascus_steel_katana.glb"
+            --workers 1)
+    set_tests_properties(
+        wednesday-import-katana
+        PROPERTIES
+            LABELS "assets;integration"
+            PASS_REGULAR_EXPRESSION "Meshes: 7")
     add_test(NAME wednesday-world-tests COMMAND wednesday test --suite world --workers 1)
     add_test(
         NAME wednesday-validate-fixture
@@ -253,6 +263,38 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "graphics;integration;benchmark;${backend}"
                     PASS_REGULAR_EXPRESSION "Benchmark shadow draws: 30"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-katana-render-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/damascus_steel_katana.glb"
+                    --backend ${backend}
+                    --frames 10
+                    --workers 1
+                    --resize-after 2
+                    --resize-to 900x600)
+            set_tests_properties(
+                wednesday-katana-render-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;${backend}"
+                    PASS_REGULAR_EXPRESSION "Shadow draws: 70"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-katana-benchmark-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/damascus_steel_katana.glb"
+                    --backend ${backend}
+                    --frames 20
+                    --workers 1
+                    --benchmark
+                    --warmup-frames 5)
+            set_tests_properties(
+                wednesday-katana-benchmark-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;benchmark;${backend}"
+                    PASS_REGULAR_EXPRESSION "Benchmark shadow draws: 105"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

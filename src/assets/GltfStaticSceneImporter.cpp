@@ -1016,13 +1016,6 @@ namespace Wesd::assets
             material.alpha_cutoff = static_cast<float>(p_source.alphaCutoff);
             material.double_sided = p_source.doubleSided;
             require_finite(p_source.alphaCutoff, p_key, "material alpha cutoff");
-            if (p_source.pbrMetallicRoughness.baseColorTexture.texCoord != 0)
-            {
-                throw import_error(
-                    AssetErrorCode::UnsupportedFeature, p_key, "materials",
-                    "base-color textures using TEXCOORD sets other than zero are not supported");
-            }
-
             if (p_source.alphaMode == "MASK")
                 material.alpha_mode = CpuMaterial::AlphaMode::Mask;
             else if (p_source.alphaMode == "BLEND")
@@ -1034,52 +1027,77 @@ namespace Wesd::assets
                     "material uses an unknown alpha mode");
             }
 
-            const int texture_index =
-                p_source.pbrMetallicRoughness.baseColorTexture.index;
-            if (texture_index >= 0)
+            const auto import_texture_slot =
+                [&](const auto& p_texture_info, const char* p_slot_name,
+                    std::optional<std::size_t>& r_image_index,
+                    CpuTextureSampler& r_sampler)
             {
-                if (static_cast<std::size_t>(texture_index) >= p_model.textures.size())
+                if (p_texture_info.index < 0)
+                    return;
+                if (p_texture_info.texCoord != 0)
+                {
+                    throw import_error(
+                        AssetErrorCode::UnsupportedFeature, p_key, "materials",
+                        std::string(p_slot_name) +
+                            " textures using TEXCOORD sets other than zero are not supported");
+                }
+                if (static_cast<std::size_t>(p_texture_info.index) >= p_model.textures.size())
                 {
                     throw import_error(
                         AssetErrorCode::MalformedAsset, p_key, "materials",
-                        "material references a texture outside the texture array");
+                        std::string(p_slot_name) +
+                            " texture references a texture outside the texture array");
                 }
-                const tinygltf::Texture& texture =
-                    p_model.textures[static_cast<std::size_t>(texture_index)];
+                const tinygltf::Texture& texture = p_model.textures[
+                    static_cast<std::size_t>(p_texture_info.index)];
                 const int image_index = texture.source;
                 if (image_index < 0 ||
                     static_cast<std::size_t>(image_index) >= p_model.images.size())
                 {
                     throw import_error(
                         AssetErrorCode::UnsupportedFeature, p_key, "materials",
-                        "base-color texture does not resolve to a core glTF image");
+                        std::string(p_slot_name) +
+                            " texture does not resolve to a core glTF image");
                 }
-                material.base_color_image = static_cast<std::size_t>(image_index);
+                r_image_index = static_cast<std::size_t>(image_index);
                 if (texture.sampler >= 0)
                 {
                     if (static_cast<std::size_t>(texture.sampler) >= p_model.samplers.size())
                     {
                         throw import_error(
                             AssetErrorCode::MalformedAsset, p_key, "materials",
-                            "base-color texture references a sampler outside the sampler array");
+                            std::string(p_slot_name) +
+                                " texture references a sampler outside the sampler array");
                     }
-                    material.base_color_sampler = import_sampler(
+                    r_sampler = import_sampler(
                         p_model.samplers[static_cast<std::size_t>(texture.sampler)], p_key);
                 }
                 else if (texture.sampler != -1)
                 {
                     throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
-                                       "base-color texture has an invalid sampler index");
+                                       std::string(p_slot_name) +
+                                           " texture has an invalid sampler index");
                 }
-            }
-            if (p_source.pbrMetallicRoughness.metallicRoughnessTexture.index >= 0 ||
-                p_source.normalTexture.index >= 0 ||
+            };
+            import_texture_slot(p_source.pbrMetallicRoughness.baseColorTexture,
+                                "base-color", material.base_color_image,
+                                material.base_color_sampler);
+            import_texture_slot(p_source.pbrMetallicRoughness.metallicRoughnessTexture,
+                                "metallic-roughness", material.metallic_roughness_image,
+                                material.metallic_roughness_sampler);
+            if (p_source.normalTexture.index >= 0 ||
                 p_source.occlusionTexture.index >= 0 ||
                 p_source.emissiveTexture.index >= 0)
             {
-                r_warnings.push_back(
-                    "material '" + p_source.name +
-                    "' has texture slots outside the imported base-color texture subset");
+                std::string unsupported_slots;
+                if (p_source.normalTexture.index >= 0)
+                    unsupported_slots = "normal";
+                if (p_source.occlusionTexture.index >= 0)
+                    unsupported_slots += unsupported_slots.empty() ? "occlusion" : ", occlusion";
+                if (p_source.emissiveTexture.index >= 0)
+                    unsupported_slots += unsupported_slots.empty() ? "emissive" : ", emissive";
+                r_warnings.push_back("material '" + p_source.name + "' uses unsupported " +
+                                     unsupported_slots + " texture slot(s)");
             }
             return material;
         }

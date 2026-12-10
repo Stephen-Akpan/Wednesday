@@ -246,6 +246,23 @@ namespace Wesd::tests
             require(!missing_image.succeeded() &&
                         missing_image.diagnostic.find("image index") != std::string::npos,
                     "material reference to a missing texture image was accepted");
+
+            scene = make_triangle_scene();
+            scene.materials[0].metallic_roughness_image = 1;
+            auto missing_metallic_roughness =
+                rendering::prepare_static_scene(scene, 1.0f);
+            require(!missing_metallic_roughness.succeeded() &&
+                        missing_metallic_roughness.diagnostic.find(
+                            "metallic-roughness image index") != std::string::npos,
+                    "material reference to a missing metallic-roughness image was accepted");
+
+            scene = make_triangle_scene();
+            scene.materials[0].metallic_roughness_sampler.min_filter =
+                static_cast<assets::CpuTextureFilter>(99);
+            auto invalid_sampler = rendering::prepare_static_scene(scene, 1.0f);
+            require(!invalid_sampler.succeeded() &&
+                        invalid_sampler.diagnostic.find("sampler") != std::string::npos,
+                    "invalid metallic-roughness sampler was accepted");
         }
 
         void validates_render_scene_submission_data(const TestOptions&)
