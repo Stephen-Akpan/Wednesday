@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -20,13 +21,20 @@ namespace Wesd::rendering
         float orthographic_scale = 1.0f;
     };
 
+    inline constexpr std::size_t max_directional_lights = 4;
+
+    struct DirectionalLight
+    {
+        std::array<float, 3> direction{0.35f, 0.8f, 0.48f};
+        std::array<float, 3> color{1.0f, 1.0f, 1.0f};
+        float intensity = 2.0f;
+    };
+
     struct SceneLighting
     {
         std::array<float, 3> ambient_color{0.05f, 0.05f, 0.05f};
-        std::array<float, 3> directional_direction{0.35f, 0.8f, 0.48f};
-        std::array<float, 3> directional_color{1.0f, 1.0f, 1.0f};
-        float directional_intensity = 2.0f;
-        bool shadows_enabled = true;
+        std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
+        std::optional<std::size_t> shadow_light_index{0};
     };
 
     struct RenderVertex

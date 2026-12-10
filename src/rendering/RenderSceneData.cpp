@@ -76,22 +76,42 @@ namespace Wesd::rendering
         RenderSceneValidation result;
         const auto finite_nonnegative = [](float p_value)
         { return std::isfinite(p_value) && p_value >= 0.0f; };
-        const bool valid_colors =
-            std::all_of(p_lighting.ambient_color.begin(), p_lighting.ambient_color.end(),
-                        finite_nonnegative) &&
-            std::all_of(p_lighting.directional_color.begin(), p_lighting.directional_color.end(),
-                        finite_nonnegative);
-        const math::Vector3 direction{p_lighting.directional_direction[0],
-                                      p_lighting.directional_direction[1],
-                                      p_lighting.directional_direction[2]};
-        if (!valid_colors || !direction.is_finite() ||
-            direction.length_squared() <= math::epsilon * math::epsilon ||
-            !finite_nonnegative(p_lighting.directional_intensity))
+        if (p_lighting.directional_lights.size() > max_directional_lights)
         {
-            result.diagnostic =
-                "Lighting colors and intensity must be finite and non-negative, and the "
-                "direction-to-light must be finite and non-zero.";
+            result.diagnostic = "Scene exceeds the maximum of " +
+                                std::to_string(max_directional_lights) +
+                                " directional lights.";
             return result;
+        }
+        if (p_lighting.shadow_light_index &&
+            *p_lighting.shadow_light_index >= p_lighting.directional_lights.size())
+        {
+            result.diagnostic = "Shadow light index is outside the directional light list.";
+            return result;
+        }
+        const bool valid_ambient =
+            std::all_of(p_lighting.ambient_color.begin(), p_lighting.ambient_color.end(),
+                        finite_nonnegative);
+        if (!valid_ambient)
+        {
+            result.diagnostic = "Ambient color components must be finite and non-negative.";
+            return result;
+        }
+        for (const DirectionalLight& light : p_lighting.directional_lights)
+        {
+            const math::Vector3 direction{light.direction[0], light.direction[1],
+                                          light.direction[2]};
+            const bool valid_color =
+                std::all_of(light.color.begin(), light.color.end(), finite_nonnegative);
+            if (!valid_color || !direction.is_finite() ||
+                direction.length_squared() <= math::epsilon * math::epsilon ||
+                !finite_nonnegative(light.intensity))
+            {
+                result.diagnostic =
+                    "Directional light colors and intensity must be finite and non-negative, "
+                    "and directions must be finite and non-zero.";
+                return result;
+            }
         }
         result.valid = true;
         return result;
@@ -230,11 +250,17 @@ namespace Wesd::rendering
                                      cos_pitch * std::cos(p_view.yaw_radians)};
         const math::Vector3 right = math::Vector3(0.0f, 1.0f, 0.0f).cross(backward).normalized();
         const math::Vector3 up = backward.cross(right).normalized();
-        const math::Vector3 light_backward =
-            math::Vector3{p_lighting.directional_direction[0],
-                          p_lighting.directional_direction[1],
-                          p_lighting.directional_direction[2]}
-                .normalized();
+        const DirectionalLight* shadow_light = p_lighting.shadow_light_index
+            ? &p_lighting.directional_lights[*p_lighting.shadow_light_index]
+            : nullptr;
+        const DirectionalLight* projection_light = shadow_light;
+        if (projection_light == nullptr && !p_lighting.directional_lights.empty())
+            projection_light = &p_lighting.directional_lights.front();
+        const math::Vector3 light_backward = projection_light != nullptr
+            ? math::Vector3{projection_light->direction[0], projection_light->direction[1],
+                            projection_light->direction[2]}
+                  .normalized()
+            : backward;
         math::Vector3 light_right =
             math::Vector3(0.0f, 1.0f, 0.0f).cross(light_backward).normalized();
         if (light_right.length_squared() == 0.0f)
@@ -255,7 +281,12 @@ namespace Wesd::rendering
         bool has_geometry = false;
         RenderSceneData draw_data;
         draw_data.lighting = p_lighting;
-        draw_data.lighting.directional_direction = to_array(light_backward);
+        for (DirectionalLight& light : draw_data.lighting.directional_lights)
+        {
+            light.direction = to_array(
+                math::Vector3{light.direction[0], light.direction[1], light.direction[2]}
+                    .normalized());
+        }
         draw_data.view_direction = to_array(backward);
 
         for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)

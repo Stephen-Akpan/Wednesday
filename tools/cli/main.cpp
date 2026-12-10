@@ -49,7 +49,8 @@ namespace
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
             << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan "
             << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT] "
-            << "[--benchmark [--warmup-frames N]] [--readback]\n"
+            << "[--benchmark [--warmup-frames N]] [--directional-lights 1..4] "
+            << "[--readback]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
@@ -325,6 +326,24 @@ namespace
             ? "D3D12"
             : "Vulkan";
     }
+
+    void set_directional_light_count(Wesd::rendering::SceneLighting& r_lighting,
+                                     std::size_t p_count)
+    {
+        using Wesd::rendering::DirectionalLight;
+        const std::array<DirectionalLight, Wesd::rendering::max_directional_lights> templates{{
+            {{0.35f, 0.8f, 0.48f}, {1.0f, 1.0f, 1.0f}, 2.0f},
+            {{-0.45f, 0.82f, 0.28f}, {0.85f, 0.92f, 1.0f}, 2.0f},
+            {{0.72f, 0.54f, -0.43f}, {1.0f, 0.82f, 0.68f}, 2.0f},
+            {{-0.18f, -0.61f, 0.77f}, {0.72f, 1.0f, 0.78f}, 2.0f},
+        }};
+        r_lighting.directional_lights.assign(templates.begin(),
+                                              templates.begin() + p_count);
+        const float intensity_scale = 1.0f / static_cast<float>(p_count);
+        for (DirectionalLight& light : r_lighting.directional_lights)
+            light.intensity *= intensity_scale;
+        r_lighting.shadow_light_index = 0;
+    }
 #endif
 
     int run_render_command(int argc, char** argv)
@@ -353,7 +372,9 @@ namespace
         bool resize_to_seen = false;
         bool benchmark_seen = false;
         bool benchmark_warmup_seen = false;
+        bool directional_lights_seen = false;
         bool readback_seen = false;
+        std::size_t directional_light_count = 1;
         std::size_t resize_after_frame = 0;
         std::size_t benchmark_warmup_frames = 10;
         std::uint32_t resize_width = 0;
@@ -409,6 +430,19 @@ namespace
             {
                 benchmark_seen = true;
             }
+            else if (argument == "--directional-lights" && !directional_lights_seen &&
+                     index + 1 < argc)
+            {
+                if (!parse_positive_count(argv[index + 1], directional_light_count) ||
+                    directional_light_count > Wesd::rendering::max_directional_lights)
+                {
+                    std::cerr << "--directional-lights must be in the range 1.."
+                        << Wesd::rendering::max_directional_lights << ".\n";
+                    return usage_error;
+                }
+                ++index;
+                directional_lights_seen = true;
+            }
             else if (argument == "--readback" && !readback_seen)
             {
                 options.capture_final_frame = true;
@@ -426,11 +460,17 @@ namespace
                 std::cerr << "Invalid render option; use --backend d3d12|vulkan "
                     << "with optional --frames N, --workers N|auto, and the paired "
                     << "--resize-after N --resize-to WIDTHxHEIGHT options; benchmarking "
-                    << "uses --benchmark and optionally --warmup-frames N; --readback "
-                    << "captures the final RGBA8 sRGB frame for inspection.\n";
+                    << "uses --benchmark and optionally --warmup-frames N; "
+                    << "--directional-lights selects 1.."
+                    << Wesd::rendering::max_directional_lights
+                    << " deterministic directional lights; --readback captures the final "
+                    << "RGBA8 sRGB frame for inspection.\n";
                 return usage_error;
             }
         }
+
+        if (directional_lights_seen)
+            set_directional_light_count(options.lighting, directional_light_count);
 
         if (!backend_seen)
         {
@@ -522,7 +562,12 @@ namespace
             const double average_submission_microseconds =
                 static_cast<double>(result.benchmark->cpu_submission_microseconds) /
                 static_cast<double>(result.benchmark->frames_measured);
+            const double average_gpu_render_microseconds =
+                static_cast<double>(result.benchmark->gpu_render_microseconds) /
+                static_cast<double>(result.benchmark->frames_measured);
             std::cout << "Benchmark frames: " << result.benchmark->frames_measured << '\n'
+                << "Directional lights: "
+                << result.benchmark->directional_light_count << '\n'
                 << "Benchmark batches: " << result.benchmark->batch_count << '\n'
                 << "Benchmark indexed draws: " << result.benchmark->indexed_draws << '\n'
                 << "Benchmark shadow draws: " << result.benchmark->shadow_draws << '\n'
@@ -534,6 +579,9 @@ namespace
                 << "CPU submission: " << result.benchmark->cpu_submission_microseconds
                 << " us total, " << average_submission_microseconds
                 << " us/frame average (excludes Present)\n"
+                << "GPU render: " << result.benchmark->gpu_render_microseconds
+                << " us total, " << average_gpu_render_microseconds
+                << " us/frame average (shadow and main passes; excludes Present)\n"
                 << "Geometry upload payload: "
                 << result.benchmark->geometry_upload_bytes << " bytes\n"
                 << "Texture upload payload: "

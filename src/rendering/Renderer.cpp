@@ -19,6 +19,7 @@
 #include "Graphics/GraphicsEngine/interface/Buffer.h"
 #include "Graphics/GraphicsEngine/interface/DeviceContext.h"
 #include "Graphics/GraphicsEngine/interface/PipelineState.h"
+#include "Graphics/GraphicsEngine/interface/Query.h"
 #include "Graphics/GraphicsEngine/interface/Sampler.h"
 #include "Graphics/GraphicsEngine/interface/RenderDevice.h"
 #include "Graphics/GraphicsEngine/interface/Shader.h"
@@ -279,11 +280,12 @@ cbuffer MaterialConstants
 
 cbuffer LightingConstants
 {
-    float4 DirectionToLightAndIntensity;
-    float4 DirectionalColor;
+    float4 DirectionToLightAndIntensity[4];
+    float4 DirectionalColor[4];
     float4 AmbientColor;
     float4 ViewDirection;
     float4 ShadowParameters;
+    uint4 LightCountAndPadding;
 };
 
 float DistributionGGX(float normal_half, float roughness)
@@ -313,7 +315,6 @@ void main(in PSInput Input, out PSOutput Output)
 
     float3 normal = normalize(Input.Normal);
     float3 view = normalize(ViewDirection.xyz);
-    float3 light = normalize(DirectionToLightAndIntensity.xyz);
     float metallic = Metallic;
     float roughness = Roughness;
     if (HasMetallicRoughnessTexture != 0)
@@ -323,50 +324,58 @@ void main(in PSInput Input, out PSOutput Output)
         metallic *= metallic_roughness.b;
         roughness *= metallic_roughness.g;
     }
-    float normal_light = saturate(dot(normal, light));
     float normal_view = max(saturate(dot(normal, view)), 0.0001);
-    float3 halfway = normalize(view + light);
-    float normal_half = saturate(dot(normal, halfway));
-    float view_half = saturate(dot(view, halfway));
-    float3 reflectance = lerp(float3(0.04, 0.04, 0.04), Color.rgb, metallic);
-    float3 fresnel = FresnelSchlick(view_half, reflectance);
-    float distribution = DistributionGGX(normal_half, roughness);
-    float geometry = GeometrySchlickGGX(normal_view, roughness) *
-                     GeometrySchlickGGX(max(normal_light, 0.0001), roughness);
-    float3 specular = distribution * geometry * fresnel /
-                      max(4.0 * normal_view * max(normal_light, 0.0001), 0.0001);
-    float3 diffuse_weight = (1.0 - fresnel) * (1.0 - metallic);
-    float3 diffuse = diffuse_weight * Color.rgb / 3.14159265;
-    float shadow = 1.0;
-    if (ShadowParameters.x >= 0.5 && Input.ShadowPosition.w > 0.0)
-    {
-        float3 projected = Input.ShadowPosition.xyz / Input.ShadowPosition.w;
-        if (projected.x >= -1.0 && projected.x <= 1.0 &&
-            projected.y >= -1.0 && projected.y <= 1.0 &&
-            projected.z >= 0.0 && projected.z <= 1.0)
-        {
-            float2 shadow_uv = float2(projected.x * 0.5 + 0.5,
-                                      0.5 - projected.y * 0.5);
-            shadow = 0.0;
-            [unroll]
-            for (int y = -1; y <= 1; ++y)
-            {
-                [unroll]
-                for (int x = -1; x <= 1; ++x)
-                {
-                    float2 offset = float2(x, y) * ShadowParameters.y;
-                    float stored_depth =
-                        DirectionalShadowMap.SampleLevel(DirectionalShadowSampler,
-                                                         shadow_uv + offset, 0).r;
-                    shadow += projected.z - ShadowParameters.z <= stored_depth ? 1.0 : 0.0;
-                }
-            }
-            shadow /= 9.0;
-        }
-    }
     float3 ambient = AmbientColor.rgb * Color.rgb * (1.0 - metallic);
-    float3 direct = (diffuse + specular) * DirectionalColor.rgb *
-                    DirectionToLightAndIntensity.w * normal_light * shadow;
+    float3 direct = 0.0;
+    [loop]
+    for (uint light_index = 0; light_index < LightCountAndPadding.x; ++light_index)
+    {
+        float3 light = normalize(DirectionToLightAndIntensity[light_index].xyz);
+        float normal_light = saturate(dot(normal, light));
+        float3 halfway = normalize(view + light);
+        float normal_half = saturate(dot(normal, halfway));
+        float view_half = saturate(dot(view, halfway));
+        float3 reflectance = lerp(float3(0.04, 0.04, 0.04), Color.rgb, metallic);
+        float3 fresnel = FresnelSchlick(view_half, reflectance);
+        float distribution = DistributionGGX(normal_half, roughness);
+        float geometry = GeometrySchlickGGX(normal_view, roughness) *
+                         GeometrySchlickGGX(max(normal_light, 0.0001), roughness);
+        float3 specular = distribution * geometry * fresnel /
+                          max(4.0 * normal_view * max(normal_light, 0.0001), 0.0001);
+        float3 diffuse_weight = (1.0 - fresnel) * (1.0 - metallic);
+        float3 diffuse = diffuse_weight * Color.rgb / 3.14159265;
+        float shadow = 1.0;
+        if (ShadowParameters.x >= 0.5 &&
+            light_index == (uint)ShadowParameters.w &&
+            Input.ShadowPosition.w > 0.0)
+        {
+            float3 projected = Input.ShadowPosition.xyz / Input.ShadowPosition.w;
+            if (projected.x >= -1.0 && projected.x <= 1.0 &&
+                projected.y >= -1.0 && projected.y <= 1.0 &&
+                projected.z >= 0.0 && projected.z <= 1.0)
+            {
+                float2 shadow_uv = float2(projected.x * 0.5 + 0.5,
+                                          0.5 - projected.y * 0.5);
+                shadow = 0.0;
+                [unroll]
+                for (int y = -1; y <= 1; ++y)
+                {
+                    [unroll]
+                    for (int x = -1; x <= 1; ++x)
+                    {
+                        float2 offset = float2(x, y) * ShadowParameters.y;
+                        float stored_depth =
+                            DirectionalShadowMap.SampleLevel(DirectionalShadowSampler,
+                                                             shadow_uv + offset, 0).r;
+                        shadow += projected.z - ShadowParameters.z <= stored_depth ? 1.0 : 0.0;
+                    }
+                }
+                shadow /= 9.0;
+            }
+        }
+        direct += (diffuse + specular) * DirectionalColor[light_index].rgb *
+                  DirectionToLightAndIntensity[light_index].w * normal_light * shadow;
+    }
     Output.Color = float4(ambient + direct, Color.a);
 }
 )";
@@ -542,16 +551,19 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
 
         constexpr Diligent::Uint32 shadow_map_resolution = 1024;
         constexpr float shadow_depth_bias = 0.0015f;
+        constexpr std::size_t max_benchmark_query_frames = 128;
 
         struct alignas(16) LightingConstants
         {
-            std::array<float, 4> direction_to_light_and_intensity{};
-            std::array<float, 4> directional_color{};
+            std::array<std::array<float, 4>, max_directional_lights>
+                direction_to_light_and_intensity{};
+            std::array<std::array<float, 4>, max_directional_lights> directional_color{};
             std::array<float, 4> ambient_color{};
             std::array<float, 4> view_direction{};
             std::array<float, 4> shadow_parameters{};
+            std::array<std::uint32_t, 4> light_count_and_padding{};
         };
-        static_assert(sizeof(LightingConstants) == 80);
+        static_assert(sizeof(LightingConstants) == 192);
 
         struct MaterialGpuResources
         {
@@ -735,25 +747,28 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                                 std::string& r_diagnostic)
         {
             LightingConstants constants;
-            constants.direction_to_light_and_intensity = {
-            p_lighting.directional_direction[0],
-            p_lighting.directional_direction[1],
-            p_lighting.directional_direction[2],
-            p_lighting.directional_intensity};
-            constants.directional_color = {
-            p_lighting.directional_color[0],
-            p_lighting.directional_color[1],
-            p_lighting.directional_color[2], 0.0f};
-        constants.ambient_color = {p_lighting.ambient_color[0],
-                                   p_lighting.ambient_color[1],
-                                   p_lighting.ambient_color[2], 0.0f};
-        constants.view_direction = {p_view_direction[0],
-                                    p_view_direction[1],
-                                    p_view_direction[2], 0.0f};
+            constants.light_count_and_padding[0] =
+                static_cast<std::uint32_t>(p_lighting.directional_lights.size());
+            for (std::size_t index = 0; index < p_lighting.directional_lights.size(); ++index)
+            {
+                const DirectionalLight& light = p_lighting.directional_lights[index];
+                constants.direction_to_light_and_intensity[index] = {
+                    light.direction[0], light.direction[1], light.direction[2],
+                    light.intensity};
+                constants.directional_color[index] = {
+                    light.color[0], light.color[1], light.color[2], 0.0f};
+            }
+            constants.ambient_color = {p_lighting.ambient_color[0],
+                                       p_lighting.ambient_color[1],
+                                       p_lighting.ambient_color[2], 0.0f};
+            constants.view_direction = {p_view_direction[0],
+                                        p_view_direction[1],
+                                        p_view_direction[2], 0.0f};
             constants.shadow_parameters = {
-            p_lighting.shadows_enabled ? 1.0f : 0.0f,
+                p_lighting.shadow_light_index ? 1.0f : 0.0f,
                 1.0f / static_cast<float>(shadow_map_resolution),
-                shadow_depth_bias, 0.0f};
+                shadow_depth_bias,
+                static_cast<float>(p_lighting.shadow_light_index.value_or(0))};
 
             Diligent::MapHelper<LightingConstants> mapped{
                 p_context, p_buffer, Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD};
@@ -1275,10 +1290,12 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             if (p_options.benchmark_warmup_frames &&
                 (p_scene == nullptr ||
                  *p_options.benchmark_warmup_frames >= p_options.frame_count ||
+                 p_options.frame_count - *p_options.benchmark_warmup_frames >
+                     max_benchmark_query_frames ||
                  p_options.resize_probe.has_value()))
             {
                 result.diagnostic =
-                    "Benchmarking requires a scene, at least one measured frame, and no resize "
+                    "Benchmarking requires a scene, 1 to 128 measured frames, and no resize "
                     "probe.";
                 return result;
             }
@@ -1381,6 +1398,14 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                                     " device or immediate context.";
                 return result;
             }
+            if (result.benchmark && !device->GetDeviceInfo().Features.DurationQueries)
+            {
+                result.status = RendererStatus::EnvironmentUnavailable;
+                result.diagnostic =
+                    "The selected graphics device does not support duration queries required "
+                    "for GPU benchmarks.";
+                return result;
+            }
 
             Diligent::SwapChainDesc swap_chain_desc;
             swap_chain_desc.Width = p_options.width;
@@ -1449,6 +1474,7 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             bool resize_requested = false;
             int initial_framebuffer_width = 0;
             int initial_framebuffer_height = 0;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::IQuery>> benchmark_queries;
             std::chrono::steady_clock::time_point minimize_deadline{};
             std::chrono::steady_clock::time_point resize_deadline{};
             auto previous_frame_time = std::chrono::steady_clock::now();
@@ -1629,6 +1655,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                         if (result.benchmark)
                         {
                             result.benchmark->batch_count = scene_batches.size();
+                            result.benchmark->directional_light_count =
+                                prepared.data->lighting.directional_lights.size();
                             result.benchmark->geometry_upload_bytes =
                                 prepared.data->vertices.size() * sizeof(RenderVertex) +
                                 prepared.data->indices.size() * sizeof(std::uint32_t);
@@ -1681,6 +1709,23 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                     return result;
                 }
 
+                Diligent::RefCntAutoPtr<Diligent::IQuery> gpu_duration_query;
+                if (benchmark_frame)
+                {
+                    Diligent::QueryDesc query_description;
+                    query_description.Name = "Wednesday measured render frame";
+                    query_description.Type = Diligent::QUERY_TYPE_DURATION;
+                    device->CreateQuery(query_description, &gpu_duration_query);
+                    if (!gpu_duration_query)
+                    {
+                        context->Flush();
+                        result.diagnostic =
+                            "DiligentCore failed to create a GPU render-duration query.";
+                        return result;
+                    }
+                    context->BeginQuery(gpu_duration_query);
+                }
+
                 constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
                 Diligent::ITextureView* back_buffer = swap_chain->GetCurrentBackBufferRTV();
                 Diligent::ITextureView* depth_buffer =
@@ -1688,7 +1733,7 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 std::size_t frame_indexed_draws = 0;
                 std::size_t frame_shadow_draws = 0;
                 std::size_t frame_instances_submitted = 0;
-                if (p_scene != nullptr && p_options.lighting.shadows_enabled)
+                if (p_scene != nullptr && p_options.lighting.shadow_light_index)
                 {
                     Diligent::ITextureView* shadow_target = scene_gpu_resources.shadow_map_rtv;
                     Diligent::ITextureView* shadow_depth = scene_gpu_resources.shadow_depth_dsv;
@@ -1772,6 +1817,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 }
                 if (benchmark_frame)
                 {
+                    context->EndQuery(gpu_duration_query);
+                    benchmark_queries.push_back(gpu_duration_query);
                     const auto submission_end = std::chrono::steady_clock::now();
                     result.benchmark->cpu_submission_microseconds +=
                         static_cast<std::uint64_t>(
@@ -1840,6 +1887,41 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             {
                 result.diagnostic = "The renderer did not complete all requested benchmark frames.";
                 return result;
+            }
+            if (result.benchmark)
+            {
+                if (benchmark_queries.size() != result.benchmark->frames_measured)
+                {
+                    result.diagnostic =
+                        "The renderer did not record a GPU duration query for every measured "
+                        "frame.";
+                    return result;
+                }
+                context->WaitForIdle();
+                for (const auto& query : benchmark_queries)
+                {
+                    Diligent::QueryDataDuration duration;
+                    if (!query->GetData(&duration, sizeof(duration), true) ||
+                        duration.Frequency == 0)
+                    {
+                        result.diagnostic =
+                            "DiligentCore did not return valid GPU render-duration data.";
+                        return result;
+                    }
+                    const double frame_microseconds =
+                        static_cast<double>(duration.Duration) * 1000000.0 /
+                        static_cast<double>(duration.Frequency);
+                    if (!std::isfinite(frame_microseconds) || frame_microseconds < 0.0 ||
+                        frame_microseconds >
+                            static_cast<double>(std::numeric_limits<std::uint64_t>::max() -
+                                                result.benchmark->gpu_render_microseconds))
+                    {
+                        result.diagnostic = "GPU render-duration query overflowed its accumulator.";
+                        return result;
+                    }
+                    result.benchmark->gpu_render_microseconds +=
+                        static_cast<std::uint64_t>(std::llround(frame_microseconds));
+                }
             }
             result.status = RendererStatus::Succeeded;
             return result;

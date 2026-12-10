@@ -130,12 +130,26 @@ namespace Wesd::tests
                     "lit render data failed validation");
 
             rendering::SceneLighting invalid_lighting;
-            invalid_lighting.directional_direction = {0.0f, 0.0f, 0.0f};
+            invalid_lighting.directional_lights[0].direction = {0.0f, 0.0f, 0.0f};
             require(!rendering::validate_scene_lighting(invalid_lighting).succeeded(),
                     "zero direction-to-light was accepted");
+            invalid_lighting = {};
+            invalid_lighting.directional_lights.resize(
+                rendering::max_directional_lights + 1);
+            require(!rendering::validate_scene_lighting(invalid_lighting).succeeded(),
+                    "lighting above the configured directional-light limit was accepted");
+            invalid_lighting = {};
+            invalid_lighting.shadow_light_index = rendering::max_directional_lights;
+            require(!rendering::validate_scene_lighting(invalid_lighting).succeeded(),
+                    "an out-of-range shadow light index was accepted");
             require(!rendering::prepare_static_scene(scene, 1.0f, {}, invalid_lighting)
                          .succeeded(),
                     "scene preparation accepted invalid lighting");
+            rendering::SceneLighting ambient_only;
+            ambient_only.directional_lights.clear();
+            ambient_only.shadow_light_index.reset();
+            require(rendering::validate_scene_lighting(ambient_only).succeeded(),
+                    "an ambient-only scene was rejected");
 
             scene.nodes[0].local_transform.basis = math::Basis::from_scale({0.0f, 1.0f, 1.0f});
             const auto singular = rendering::prepare_static_scene(scene, 1.0f);

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -24,8 +25,10 @@ namespace
     using Wesd::math::Vector3;
     using Wesd::rendering::RendererBackend;
     using Wesd::rendering::RendererFrameCapture;
+    using Wesd::rendering::RendererBenchmark;
     using Wesd::rendering::RendererResult;
     using Wesd::rendering::RendererStatus;
+    using Wesd::rendering::DirectionalLight;
     using Wesd::rendering::SceneLighting;
 
     struct CameraBasis
@@ -168,10 +171,86 @@ namespace
         const Vector3 to_light =
             (basis.backward + basis.right * 0.8f + basis.up * 0.2f).normalized();
         r_lighting.ambient_color = {0.01f, 0.01f, 0.01f};
-        r_lighting.directional_direction = {to_light.x, to_light.y, to_light.z};
-        r_lighting.directional_intensity = 1.5f;
-        r_lighting.shadows_enabled = true;
+        r_lighting.directional_lights[0].direction = {
+            to_light.x, to_light.y, to_light.z};
+        r_lighting.directional_lights[0].intensity = 1.5f;
+        r_lighting.shadow_light_index = 0;
         return scene;
+    }
+
+    CpuStaticScene make_batch_scene(bool p_split_materials)
+    {
+        const CameraBasis basis = camera_basis();
+        CpuStaticScene scene;
+        constexpr std::size_t grid_width = 8;
+        constexpr float spacing = 0.36f;
+        constexpr float half_extent = 0.13f;
+        CpuMaterial material;
+        material.name = "batch-equivalence material";
+        material.base_color = {0.42f, 0.66f, 0.82f, 1.0f};
+        material.metallic = 0.0f;
+        material.roughness = 0.75f;
+        scene.materials.push_back(material);
+
+        Wesd::assets::CpuSceneNode shared_node;
+        shared_node.name = "shared primitive node";
+        for (std::size_t row = 0; row < grid_width; ++row)
+        {
+            for (std::size_t column = 0; column < grid_width; ++column)
+            {
+                std::size_t material_index = 0;
+                if (p_split_materials)
+                {
+                    material_index = scene.materials.size();
+                    CpuMaterial equivalent = material;
+                    equivalent.name += " " + std::to_string(material_index);
+                    scene.materials.push_back(equivalent);
+                }
+                const float center_x =
+                    (static_cast<float>(column) -
+                     (static_cast<float>(grid_width) - 1.0f) * 0.5f) *
+                    spacing;
+                const float center_y =
+                    (static_cast<float>(row) -
+                     (static_cast<float>(grid_width) - 1.0f) * 0.5f) *
+                    spacing;
+                shared_node.meshes.push_back(scene.meshes.size());
+                scene.meshes.push_back(make_quad(basis, center_x, center_y, 0.0f,
+                                                 half_extent, half_extent,
+                                                 material_index));
+            }
+        }
+        scene.nodes.push_back(std::move(shared_node));
+        scene.root_nodes.push_back(0);
+        return scene;
+    }
+
+    SceneLighting make_directional_lighting(std::size_t p_count)
+    {
+        const CameraBasis basis = camera_basis();
+        const Vector3 right_direction =
+            (basis.backward + basis.right * 0.65f).normalized();
+        const Vector3 lower_direction =
+            (basis.backward - basis.up * 0.55f).normalized();
+        const Vector3 upper_direction =
+            (basis.backward - basis.right * 0.45f + basis.up * 0.4f).normalized();
+        const std::array<DirectionalLight, Wesd::rendering::max_directional_lights> lights{{
+            {{basis.backward.x, basis.backward.y, basis.backward.z},
+             {1.0f, 1.0f, 1.0f}, 2.0f},
+            {{right_direction.x, right_direction.y, right_direction.z},
+             {1.0f, 0.76f, 0.58f}, 2.0f},
+            {{lower_direction.x, lower_direction.y, lower_direction.z},
+             {0.58f, 0.8f, 1.0f}, 2.0f},
+            {{upper_direction.x, upper_direction.y, upper_direction.z},
+             {0.72f, 1.0f, 0.68f}, 2.0f},
+        }};
+        SceneLighting lighting;
+        lighting.ambient_color = {0.025f, 0.025f, 0.025f};
+        lighting.directional_lights.assign(lights.begin(), lights.begin() + p_count);
+        for (DirectionalLight& light : lighting.directional_lights)
+            light.intensity /= static_cast<float>(p_count);
+        lighting.shadow_light_index.reset();
+        return lighting;
     }
 
     RendererBackend parse_backend(std::string_view p_value)
@@ -188,26 +267,151 @@ namespace
         return p_backend == RendererBackend::D3D12 ? "D3D12" : "Vulkan";
     }
 
-    RendererResult render_capture(const CpuStaticScene& p_scene, RendererBackend p_backend,
-                                  const SceneLighting& p_lighting)
+    RendererResult run_render(const CpuStaticScene& p_scene, RendererBackend p_backend,
+                              const SceneLighting& p_lighting, std::uint32_t p_width = 512,
+                              std::uint32_t p_height = 256,
+                              std::size_t p_frame_count = 1,
+                              bool p_capture = true,
+                              std::optional<std::size_t> p_warmup_frames = std::nullopt)
     {
         Wesd::rendering::ClearFrameOptions options;
         options.backend = p_backend;
-        options.frame_count = 1;
-        options.width = 512;
-        options.height = 256;
-        options.capture_final_frame = true;
+        options.frame_count = p_frame_count;
+        options.width = p_width;
+        options.height = p_height;
+        options.capture_final_frame = p_capture;
+        options.benchmark_warmup_frames = p_warmup_frames;
         options.lighting = p_lighting;
         return Wesd::rendering::run_scene_frames(p_scene, options);
     }
 
-    RendererFrameCapture require_capture(RendererResult p_result, std::string_view p_context)
+    RendererResult require_success(RendererResult p_result, std::string_view p_context);
+
+    RendererResult render_capture(const CpuStaticScene& p_scene, RendererBackend p_backend,
+                                  const SceneLighting& p_lighting)
+    {
+        return run_render(p_scene, p_backend, p_lighting);
+    }
+
+    std::size_t count_changed_pixels(const RendererFrameCapture& p_left,
+                                     const RendererFrameCapture& p_right)
+    {
+        if (p_left.width != p_right.width || p_left.height != p_right.height ||
+            p_left.rgba8_srgb.size() != p_right.rgba8_srgb.size())
+        {
+            throw std::runtime_error("cannot compare captures with different dimensions");
+        }
+        std::size_t changed_pixels = 0;
+        for (std::size_t offset = 0; offset < p_left.rgba8_srgb.size(); offset += 4)
+        {
+            if (p_left.rgba8_srgb[offset] != p_right.rgba8_srgb[offset] ||
+                p_left.rgba8_srgb[offset + 1] != p_right.rgba8_srgb[offset + 1] ||
+                p_left.rgba8_srgb[offset + 2] != p_right.rgba8_srgb[offset + 2])
+            {
+                ++changed_pixels;
+            }
+        }
+        return changed_pixels;
+    }
+
+    void validate_batching_and_lighting_sweep(RendererBackend p_backend)
+    {
+        const CpuStaticScene batched_scene = make_batch_scene(false);
+        const CpuStaticScene unbatched_scene = make_batch_scene(true);
+        const SceneLighting one_light = make_directional_lighting(1);
+        constexpr std::size_t frame_count = 6;
+        constexpr std::size_t warmup_frames = 2;
+
+        RendererResult batched = require_success(
+            run_render(batched_scene, p_backend, one_light, 512, 512, frame_count, true,
+                       warmup_frames),
+            "batched benchmark scene");
+        RendererResult unbatched = require_success(
+            run_render(unbatched_scene, p_backend, one_light, 512, 512, frame_count, true,
+                       warmup_frames),
+            "unbatched benchmark scene");
+        if (!batched.benchmark || !unbatched.benchmark ||
+            !batched.captured_frame || !unbatched.captured_frame)
+        {
+            throw std::runtime_error("batching benchmark did not return metrics and captures");
+        }
+        const RendererBenchmark& batched_metrics = *batched.benchmark;
+        const RendererBenchmark& unbatched_metrics = *unbatched.benchmark;
+        if (batched_metrics.frames_measured != frame_count - warmup_frames ||
+            unbatched_metrics.frames_measured != frame_count - warmup_frames ||
+            batched_metrics.batch_count != 1 ||
+            unbatched_metrics.batch_count != 64 ||
+            batched_metrics.indexed_draws != batched_metrics.frames_measured ||
+            unbatched_metrics.indexed_draws != 64 * unbatched_metrics.frames_measured)
+        {
+            throw std::runtime_error("the 64-primitive workload did not reduce 64 draws to 1");
+        }
+        if (batched.captured_frame->rgba8_srgb != unbatched.captured_frame->rgba8_srgb)
+            throw std::runtime_error("batching changed the deterministic rendered pixels");
+
+        const auto average_gpu_us = [](const RendererBenchmark& p_metrics)
+        {
+            return static_cast<double>(p_metrics.gpu_render_microseconds) /
+                   static_cast<double>(p_metrics.frames_measured);
+        };
+        const auto average_cpu_us = [](const RendererBenchmark& p_metrics)
+        {
+            return static_cast<double>(p_metrics.cpu_submission_microseconds) /
+                   static_cast<double>(p_metrics.frames_measured);
+        };
+        std::cout << backend_name(p_backend)
+                  << " batching gate: 64 primitives, draws 64 -> 1; "
+                  << "CPU us/frame unbatched=" << average_cpu_us(unbatched_metrics)
+                  << ", batched=" << average_cpu_us(batched_metrics) << "; "
+                  << "GPU us/frame unbatched=" << average_gpu_us(unbatched_metrics)
+                  << ", batched=" << average_gpu_us(batched_metrics) << '\n';
+
+        std::array<RendererFrameCapture, 3> light_captures{
+            std::move(*batched.captured_frame), RendererFrameCapture{},
+            RendererFrameCapture{}};
+        for (std::size_t light_count : {2u, 4u})
+        {
+            const SceneLighting lighting = make_directional_lighting(light_count);
+            RendererResult result = require_success(
+                run_render(batched_scene, p_backend, lighting, 512, 512, frame_count, true,
+                           warmup_frames),
+                "multi-light benchmark scene");
+            if (!result.benchmark || !result.captured_frame ||
+                result.benchmark->directional_light_count != light_count ||
+                result.benchmark->frames_measured != frame_count - warmup_frames ||
+                result.benchmark->batch_count != 1)
+            {
+                throw std::runtime_error("multi-light benchmark did not report valid GPU metrics");
+            }
+            light_captures[light_count == 2 ? 1 : 2] =
+                std::move(*result.captured_frame);
+            std::cout << backend_name(p_backend) << " lighting gate: "
+                      << light_count << " directional lights, "
+                      << average_gpu_us(*result.benchmark) << " GPU us/frame\n";
+        }
+        const std::size_t changed_pixels =
+            count_changed_pixels(light_captures[0], light_captures[2]);
+        if (changed_pixels < 100)
+            throw std::runtime_error("four directional lights did not change visible output");
+        std::cout << backend_name(p_backend) << " one-vs-four light readback: "
+                  << changed_pixels << " pixels changed\n";
+    }
+
+    RendererResult require_success(RendererResult p_result, std::string_view p_context)
     {
         if (p_result.status == RendererStatus::EnvironmentUnavailable)
             throw std::runtime_error(std::string("environment unavailable: ") +
                                      p_result.diagnostic);
-        if (p_result.status != RendererStatus::Succeeded || !p_result.captured_frame)
+        if (p_result.status != RendererStatus::Succeeded)
             throw std::runtime_error(std::string(p_context) + ": " + p_result.diagnostic);
+        return p_result;
+    }
+
+    RendererFrameCapture require_capture(RendererResult p_result, std::string_view p_context)
+    {
+        p_result = require_success(std::move(p_result), p_context);
+        if (!p_result.captured_frame)
+            throw std::runtime_error(std::string(p_context) + ": no frame was captured");
         const RendererFrameCapture& capture = *p_result.captured_frame;
         const std::size_t expected_size =
             static_cast<std::size_t>(capture.width) * capture.height * 4;
@@ -267,15 +471,15 @@ namespace
         SceneLighting lighting;
         const CameraBasis basis = camera_basis();
         lighting.ambient_color = {0.025f, 0.025f, 0.025f};
-        lighting.directional_direction = {
+        lighting.directional_lights[0].direction = {
             basis.backward.x, basis.backward.y, basis.backward.z};
-        lighting.directional_intensity = 1.5f;
-        lighting.shadows_enabled = false;
+        lighting.directional_lights[0].intensity = 1.5f;
+        lighting.shadow_light_index.reset();
 
         const RendererFrameCapture lit =
             require_capture(render_capture(scene, p_backend, lighting), "lit material scene");
         SceneLighting ambient_only = lighting;
-        ambient_only.directional_intensity = 0.0f;
+        ambient_only.directional_lights[0].intensity = 0.0f;
         const RendererFrameCapture ambient =
             require_capture(render_capture(scene, p_backend, ambient_only),
                             "ambient-only material scene");
@@ -312,7 +516,7 @@ namespace
         SceneLighting lighting;
         const CpuStaticScene scene = make_shadow_scene(lighting);
         SceneLighting no_shadows = lighting;
-        no_shadows.shadows_enabled = false;
+        no_shadows.shadow_light_index.reset();
         const RendererFrameCapture shadowed =
             require_capture(render_capture(scene, p_backend, lighting), "shadowed scene");
         const RendererFrameCapture unshadowed =
@@ -372,6 +576,7 @@ int main(int p_argc, char** p_argv)
         const RendererBackend backend = parse_backend(p_argv[1]);
         validate_material_and_light_response(backend);
         validate_shadow_response(backend);
+        validate_batching_and_lighting_sweep(backend);
         std::cout << "Renderer pixel validation passed.\n";
         return 0;
     }

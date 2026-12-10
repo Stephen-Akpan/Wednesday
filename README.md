@@ -27,29 +27,34 @@ and its games is not a goal.
   settings and alpha masking, instances repeated
   references to the same primitive, and batches compatible same-material
   primitives that share a node-instance sequence. Its current lighting path
-  supports metallic/roughness factors, ambient plus one directional light,
-  and a directional shadow map.
+  supports metallic/roughness factors, ambient plus up to four directional
+  lights (one may cast shadows), and a directional shadow map.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests with
-  deterministic material/lighting pixel checks on D3D12 and Vulkan.
+  deterministic material/lighting pixel checks and batched-output equivalence
+  checks on D3D12 and Vulkan.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
-  instance counts, CPU preparation/submission time, and scene upload payloads.
+  instance counts, CPU preparation/submission time, GPU shadow/main-pass
+  duration, and scene upload payloads.
 
 The renderer's first lighting slice uses Cook-Torrance/GGX shading with
 metallic/roughness factors and linear metallic-roughness textures, one ambient
-and directional light, and a 1024x1024 directional shadow map with 3x3 PCF
-filtering. Missing glTF vertex normals are generated from triangle geometry.
-Normal, occlusion, and emissive maps, punctual glTF lights, multiple lights,
+and up to four directional lights, and a 1024x1024 directional shadow map with
+3x3 PCF filtering. Missing glTF vertex normals are generated from triangle geometry.
+Normal, occlusion, and emissive maps, punctual glTF lights, Forward+ culling,
 alpha blending, animation, skinning, and editor features remain unsupported.
 The katana fixture exercises seven primitives and base-color/metallic-
 roughness texture uploads on both backends; its normal map is explicitly
 reported as unsupported. A synthetic GPU fixture verifies base-color,
 metallic/roughness, direct-light, and shadow pixel responses; the katana's
-exact appearance is not yet asserted pixel-by-pixel. Use `--readback` for a
-bounded final-frame pixel summary. See the [Phase 5 renderer
+exact appearance is not yet asserted pixel-by-pixel. A 64-primitive synthetic
+workload verifies pixel-identical batching as indexed draws fall from 64 to 1;
+a 1/2/4-light sweep checks visible response and reports GPU duration. Use
+`--readback` for a bounded final-frame pixel summary. See the [Phase 5 renderer
 plan](docs/PHASE_5_PLAN.md), [lighting design](docs/PHASE_5_LIGHTING_DESIGN.md),
-the [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), and the
-[readback design](docs/PHASE_5_READBACK_DESIGN.md) for current scope.
+[PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), [readback
+design](docs/PHASE_5_READBACK_DESIGN.md), and [batching/light
+design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md) for current scope.
 
 The katana test asset is “Damascus Steel Katana” by AtaTan, from
 [Sketchfab](https://sketchfab.com/3d-models/damascus-steel-katana-8a5a61d8876d4e85b6b776af2565da88),
@@ -130,14 +135,16 @@ Run a repeatable, bounded renderer benchmark against a scene:
 C:\wednesday-render-build\Debug\wednesday.exe render `
   .\tests\fixtures\static_two_primitives.gltf `
   --backend d3d12 --frames 120 --workers 1 `
-  --benchmark --warmup-frames 20
+  --benchmark --warmup-frames 20 --directional-lights 4
 ```
 
 The frame count includes warm-up frames. Benchmark CPU submission time excludes
-`Present` (and therefore VSync waiting); upload payloads report scene geometry,
-texture, and measured per-frame instance data, not driver staging overhead.
-Record the asset, backend, build configuration, and GPU/driver alongside results
-when comparing runs. The small test fixture validates the output format, not a
+`Present` (and therefore VSync waiting); GPU duration covers the shadow and main
+render passes, also excluding `Present`. `--directional-lights` accepts 1–4;
+its default is one. Upload payloads report scene geometry, texture, and
+measured per-frame instance data, not driver staging overhead. Record the
+asset, backend, build configuration, and GPU/driver alongside results when
+comparing runs. The small test fixture validates the output format, not a
 performance baseline.
 
 Capture a final frame for a quick CLI-level pixel check:
@@ -171,13 +178,14 @@ Detailed decisions, scope, and verification notes:
 - [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
   [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md),
   [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), and
-  [readback design](docs/PHASE_5_READBACK_DESIGN.md)
+  [readback design](docs/PHASE_5_READBACK_DESIGN.md) and
+  [batching/light design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md)
 
 Recent Windows x64 verification includes Debug and Release builds, the
-renderer-disabled headless configuration, and the complete CTest suite,
-including bounded D3D12/Vulkan render, benchmark, sandbox, readback, and
-synthetic material/lighting pixel tests. GPU tests check asset loading,
-material response, directional lighting, shadows, resize, and shutdown. The
-opt-in benchmark reports measurements but no representative performance
-baseline has been collected. Manual interactive input checks also remain to be
-done.
+renderer-disabled headless configuration, and bounded D3D12/Vulkan render,
+benchmark, sandbox, readback, batching-equivalence, and synthetic
+material/lighting tests. The GPU tests check asset loading, material response,
+directional lighting and shadows, batching output/draw reduction, light counts
+1/2/4, resize, and shutdown. Benchmark measurements are reported without a
+hardware-independent performance threshold; broader scene baselines and
+manual interactive input checks remain future work.

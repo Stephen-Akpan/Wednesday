@@ -8,25 +8,26 @@ triangles), a base-color texture that decodes to 64 MiB, and authored vertex
 normals. It is intentionally useful for testing textured geometry and
 real-world upload cost, but it does not exercise metallic/roughness maps.
 
-Implement one configurable engine-owned directional light, ambient
-illumination, metallic/roughness factor shading, and one directional shadow
-map. Keep Diligent/GLFW private to `wednesday_renderer`; leave the default
-headless core independent of graphics. The legacy `Light3D`, `LightGPUData`,
-and directional shadow implementation were inspected as behavioral and API
-references, not copied as a design constraint.
+Implement up to four engine-owned directional lights, ambient illumination,
+metallic/roughness factor shading, and one directional shadow map assigned to
+an optional light index. Keep Diligent/GLFW private to `wednesday_renderer`;
+leave the default headless core independent of graphics. The legacy `Light3D`,
+`LightGPUData`, and directional shadow implementation were inspected as
+behavioral and API references, not copied as a design constraint.
 
 The initial supported material subset is glTF base-color factor/texture plus
 metallic and roughness factors. The katana fixture has since driven support
 for linear metallic-roughness textures (blue metallic, green roughness).
-Normal/occlusion/emissive maps, punctual lights from glTF, blended alpha, and
-multiple lights remain unsupported and must stay explicit in
+Normal/occlusion/emissive maps, punctual lights from glTF, Forward+ culling,
+and blended alpha remain unsupported and must stay explicit in
 diagnostics/documentation.
 
 ## Public API and data flow
 
-- Add a renderer-owned `SceneLighting` value with one normalized
-  direction-to-light, non-negative linear light color/intensity, ambient
-  contribution, and a shadow enable flag.
+- Add a renderer-owned `SceneLighting` value with a validated list capped at
+  four lights, normalized direction-to-light data, non-negative linear
+  light color/intensity, ambient contribution, and an optional shadow-light
+  index.
 - Extend CPU render vertices with imported normals and render instances with
   inverse-transpose normal transforms plus light-space clip transforms.
 - Extend CPU preparation/validation to reject invalid light inputs, non-finite
@@ -66,6 +67,8 @@ impact. Unsupported maps are not silently sampled as if they were present.
   Release renderer builds and bounded D3D12/Vulkan tests.
 - Use deterministic synthetic-scene readback assertions for direct-light and
   shadow response on D3D12/Vulkan; do not rely on exact screenshot matching.
+- Sweep 1, 2, and 4 directional lights on both backends and report GPU
+  duration-query measurements without asserting noisy timing monotonicity.
 
 ## Implementation and verification status
 
@@ -75,13 +78,17 @@ slots/samplers. CPU scene preparation applies inverse-transpose normal
 transforms and fits the directional shadow projection to scene bounds. The
 renderer samples the metallic-roughness map's blue/green channels as linear
 metallic/roughness multipliers. It uses Cook-Torrance/GGX factor shading,
-ambient and one directional light, plus a 1024x1024 R32 shadow target with
-depth testing and 3x3 PCF sampling. Lighting constants are remapped for each
-frame because Diligent dynamic-buffer contents are frame-scoped.
+ambient and up to four directional lights, plus a 1024x1024 R32 shadow target
+with depth testing and 3x3 PCF sampling. Only the selected directional light
+contributes to that shadow map; other lights remain unshadowed. Lighting
+constants are remapped for each frame because Diligent dynamic-buffer contents
+are frame-scoped.
 
 The bird and katana import/CPU tests and bounded D3D12/Vulkan render and
 benchmark integrations cover the base-color and metallic-roughness material
-resources. Synthetic pixel tests also verify directional-light response and
-that shadows darken receiver pixels on both backends. Pixel-level assertions
-for the imported assets remain open. Normal/occlusion/emissive maps, punctual
-glTF lights, multiple lights, and alpha blending remain unsupported.
+resources. Synthetic pixel tests also verify directional-light response, shadow
+darkening, and visible differences between one and four lights on both
+backends. A 1/2/4-light benchmark sweep reports duration-query measurements.
+Pixel-level assertions for the imported assets remain open.
+Normal/occlusion/emissive maps, punctual glTF lights, Forward+ culling, and
+alpha blending remain unsupported.

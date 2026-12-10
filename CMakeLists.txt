@@ -166,6 +166,16 @@ if(WEDNESDAY_BUILD_RENDERER)
     set_target_properties(wednesday_renderer_validation PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
+if(BUILD_TESTING AND WEDNESDAY_BUILD_RENDERER)
+    add_test(
+        NAME wednesday-invalid-directional-light-count
+        COMMAND wednesday render
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+            --backend d3d12
+            --directional-lights 5)
+    set_tests_properties(wednesday-invalid-directional-light-count PROPERTIES WILL_FAIL TRUE)
+endif()
+
 if(MSVC)
     target_compile_options(wednesday_core PRIVATE /W4 /permissive-)
     target_compile_options(wednesday PRIVATE /W4 /permissive-)
@@ -273,6 +283,23 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "graphics;integration;benchmark;${backend}"
                     PASS_REGULAR_EXPRESSION "Benchmark shadow draws: 30"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-light-benchmark-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    --backend ${backend}
+                    --frames 6
+                    --workers 1
+                    --benchmark
+                    --warmup-frames 2
+                    --directional-lights 4)
+            set_tests_properties(
+                wednesday-light-benchmark-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;benchmark;lighting;${backend}"
+                    PASS_REGULAR_EXPRESSION "Directional lights: 4"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

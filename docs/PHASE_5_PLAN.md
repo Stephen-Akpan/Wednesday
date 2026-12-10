@@ -101,9 +101,10 @@ Phase 4 defects.
 
 The labelled integration mode, deterministic resize exercise, and
 environment-unavailable skip reporting are implemented. Optional-renderer
-Debug and Release builds completed. The fourteen bounded graphics tests (bird
-and katana render/benchmark, sandbox, CLI readback, and synthetic pixel
-validation for D3D12 and Vulkan) pass on the current Windows machine.
+Debug and Release builds completed. All 16 bounded graphics tests pass in both
+configurations, covering bird and katana render/benchmark, sandbox, CLI
+readback, light-count benchmarks, and synthetic pixel validation for D3D12
+and Vulkan.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
 or an explicit recorded skip reason; optional-renderer Debug and Release builds
@@ -176,20 +177,25 @@ ordered scene-node instance sequence match. A two-primitive textured glTF
 fixture verifies the reduction to one draw per frame on both backends.
 An opt-in `wednesday render --benchmark` mode now reports warm-up-excluded
 draw/instance counts and CPU submission timing, plus geometry, texture, and
-instance upload payload sizes. Backend-labelled GPU tests validate the reported
-draw totals. Broader cross-node batching, representative baseline measurements,
-and pixel-level visual equivalence checks for the batched output remain open.
+instance upload payload sizes, as well as GPU duration-query time for shadow
+and main passes. A 64-primitive deterministic fixture verifies exact
+batched/unbatched RGBA readback equality and a reduction from 64 indexed draws
+to one draw. Its test output reports CPU submission and GPU time for comparison.
 
-Headless CTest and all fourteen bounded D3D12/Vulkan render, benchmark,
-sandbox, readback, and synthetic validation integrations pass in Debug and
-Release.
+The full 30-test CTest suite passes with the renderer enabled in both Debug
+and Release; all 16 D3D12/Vulkan graphics integrations pass in each
+configuration. The renderer-disabled Debug suite also passes all 13 tests.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
 
 **Exit gate:** representative repeated and compatible primitive workloads
-reduce draw submissions without changing output, backed by measurements on
-larger scenes and pixel-level or equivalent visual checks. Record hardware and
-asset details before treating benchmark output as a performance baseline.
+reduce draw submissions without changing output, backed by a larger synthetic
+workload and pixel-level checks. The 64-primitive workload passes that
+correctness gate; it is a controlled comparison, not a representative
+performance baseline. Record hardware and asset details before treating
+benchmark output as a performance baseline. One local Debug sample is
+recorded with the methodology in
+[the batching/light design note](PHASE_5_BATCHING_LIGHTING_DESIGN.md).
 
 ### 4. Add lighting and shadows
 
@@ -207,15 +213,20 @@ behavior from measurements and documented GPU constraints.
 backends, with bounded-resource diagnostics and a benchmark showing behavior
 as light counts increase.
 
-**Current status:** one configurable directional light and ambient term are
-implemented with metallic/roughness factor shading and one 1024x1024
-directional shadow map using 3x3 PCF. The shadow projection fits prepared
-scene bounds. The bird and katana fixtures exercise textured paths on D3D12
-and Vulkan. GPU integrations verify shadow draw submission and material
-resource creation. Deterministic readback tests verify directional illumination
-and that the shadow map darkens receiver pixels on both backends. Pixel-level
-validation of the imported katana, multiple lights, Forward+ culling, and
-light-count benchmarking remain open; the exit gate is not yet complete.
+**Current status:** up to four validated directional lights and an ambient
+term are implemented with metallic/roughness factor shading and one optional
+1024x1024 directional shadow map using 3x3 PCF. The shadow projection fits
+prepared scene bounds; a selected light casts shadows while other lights
+remain unshadowed. The bird and katana fixtures exercise textured paths on
+D3D12 and Vulkan. Deterministic readback tests verify direct illumination and
+shadow darkening on both backends. GPU validation sweeps 1, 2, and 4 lights,
+checks the four-light visible response, and reports GPU duration-query timing
+without imposing a noisy monotonicity threshold. CPU validation rejects more
+than four lights and invalid shadow indices.
+
+The local 1/2/4-light GPU timing sweep and 64-primitive batch comparison are
+recorded in the design note; they demonstrate that the CLI, duration queries,
+and bounded light path are measurable, not a general performance claim.
 
 ### 5. Introduce a render graph when multiple passes need it
 
