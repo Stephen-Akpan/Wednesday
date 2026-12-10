@@ -77,6 +77,35 @@ primitives, and the floor). The model-scale values are baked into the
 showcase's CPU-owned geometry and node translations, leaving invertible
 transforms for renderer preparation.
 
+## Shadow darkness investigation
+
+The showcase's broad dark region was caused by the shadow pipeline's
+instanced-vertex input layout, not by a finite/spot-like light projection or
+shadow bias. The shadow pass reads only the three shadow-transform rows from
+`RenderInstance`; automatic offsets laid this subset out starting at byte zero,
+where the camera clip-transform rows reside. The actual shadow rows are at
+`offsetof(RenderInstance, shadow_transform_x/y/z)` (96, 112, and 128 bytes in
+the current layout).
+
+The shadow input elements now specify those offsets and the full
+`sizeof(RenderInstance)` stride. An overhead directional-light readback test
+compares shadowed and unshadowed pixels and rejects implausibly large shadow
+coverage. The shadowed area is now localized to the projected occluders, and
+the floor is visibly lit with the showcase's original angled light.
+
+Controlled visual checks also reduced the floor bounds from ±4 to ±2 and
+raised ambient illumination from 0.06 to 0.2, independently. The smaller floor
+made the same world-space bird and katana shadows occupy a larger fraction of
+the receiver; it did not shrink their world-space footprint or indicate a
+projection defect. Raising ambient made shadowed regions less dark but did not
+change the shadow footprint. Both diagnostic changes were reverted. The
+metallic katana still has limited environmental reflections because the
+renderer does not yet provide image-based lighting; that is separate from the
+shadow-layout bug.
+
+The D3D12 and Vulkan pixel-validation integrations pass with the explicit
+shadow offsets and overhead-light coverage check.
+
 Release benchmark matrix: 120 total frames, 20 warm-up, 100 measured; Intel
 UHD Graphics 620 on Windows x64. D3D12 reported driver 27.20.100.9664; Vulkan
 reported API 1.2.177 and driver 0.402.1472. CPU submission and GPU render

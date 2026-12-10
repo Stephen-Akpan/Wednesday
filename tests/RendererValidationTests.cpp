@@ -207,6 +207,30 @@ namespace
         return scene;
     }
 
+    CpuStaticScene make_overhead_shadow_scene(SceneLighting& r_lighting)
+    {
+        const CameraBasis ground_basis{{1.0f, 0.0f, 0.0f},
+                                       {0.0f, 0.0f, 1.0f},
+                                       {0.0f, 1.0f, 0.0f}};
+        CpuStaticScene scene;
+        CpuMaterial receiver;
+        receiver.name = "overhead shadow receiver";
+        receiver.base_color = {0.85f, 0.85f, 0.85f, 1.0f};
+        receiver.metallic = 0.0f;
+        receiver.roughness = 0.8f;
+        scene.materials.push_back(receiver);
+        scene.meshes.push_back(
+            make_quad(ground_basis, 0.0f, 0.0f, 0.0f, 4.0f, 4.0f, 0));
+        scene.meshes.push_back(
+            make_quad(ground_basis, 0.0f, 0.0f, 0.65f, 0.3f, 0.3f, 0));
+
+        r_lighting.ambient_color = {0.01f, 0.01f, 0.01f};
+        r_lighting.directional_lights[0].direction = {0.0f, 1.0f, 0.0f};
+        r_lighting.directional_lights[0].intensity = 1.5f;
+        r_lighting.shadow_light_index = 0;
+        return scene;
+    }
+
     CpuStaticScene make_batch_scene(bool p_split_materials)
     {
         const CameraBasis basis = camera_basis();
@@ -656,6 +680,63 @@ namespace
         {
             throw std::runtime_error(
                 "directional shadow map did not darken the expected receiver area");
+        }
+
+        SceneLighting overhead_lighting;
+        const CpuStaticScene overhead_scene =
+            make_overhead_shadow_scene(overhead_lighting);
+        SceneLighting overhead_no_shadows = overhead_lighting;
+        overhead_no_shadows.shadow_light_index.reset();
+        const RendererFrameCapture overhead_shadowed =
+            require_capture(render_capture(overhead_scene, p_backend, overhead_lighting),
+                            "overhead shadowed scene");
+        const RendererFrameCapture overhead_unshadowed =
+            require_capture(render_capture(overhead_scene, p_backend, overhead_no_shadows),
+                            "overhead unshadowed scene");
+        std::size_t overhead_shadow_pixels = 0;
+        std::size_t outside_expected_shadow_pixels = 0;
+        for (std::size_t y = 0; y < overhead_shadowed.height; ++y)
+        {
+            const float normalized_y =
+                1.0f - (static_cast<float>(y) + 0.5f) * 2.0f /
+                           static_cast<float>(overhead_shadowed.height);
+            for (std::size_t x = 0; x < overhead_shadowed.width; ++x)
+            {
+                const float normalized_x =
+                    (static_cast<float>(x) + 0.5f) * 2.0f /
+                        static_cast<float>(overhead_shadowed.width) -
+                    1.0f;
+                const std::size_t offset = (y * overhead_shadowed.width + x) * 4;
+                const std::array<int, 3> with_shadow{
+                    overhead_shadowed.rgba8_srgb[offset],
+                    overhead_shadowed.rgba8_srgb[offset + 1],
+                    overhead_shadowed.rgba8_srgb[offset + 2]};
+                const std::array<int, 3> without_shadow{
+                    overhead_unshadowed.rgba8_srgb[offset],
+                    overhead_unshadowed.rgba8_srgb[offset + 1],
+                    overhead_unshadowed.rgba8_srgb[offset + 2]};
+                if (luminance(without_shadow) - luminance(with_shadow) > 8)
+                {
+                    if (std::abs(normalized_x) < 0.3f &&
+                        std::abs(normalized_y) < 0.3f)
+                    {
+                        ++overhead_shadow_pixels;
+                    }
+                    else
+                    {
+                        ++outside_expected_shadow_pixels;
+                    }
+                }
+            }
+        }
+        std::cout << backend_name(p_backend) << " overhead-shadow readback: "
+                  << overhead_shadow_pixels << " expected-area and "
+                  << outside_expected_shadow_pixels << " out-of-area darkened pixels\n";
+        if (overhead_shadow_pixels < 10 || overhead_shadow_pixels > 4000 ||
+            outside_expected_shadow_pixels > 3000)
+        {
+            throw std::runtime_error(
+                "overhead directional light produced an implausibly large shadow footprint");
         }
     }
 

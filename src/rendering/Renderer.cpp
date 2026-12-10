@@ -42,6 +42,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <iterator>
@@ -189,12 +190,20 @@ namespace Wesd::rendering
         void configure_shadow_input_layout(Diligent::LayoutElement (&r_layout)[4])
         {
             r_layout[0] = {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
-            for (Diligent::Uint32 index = 1; index < std::size(r_layout); ++index)
-            {
-                r_layout[index] = {index + 8, 1, 4, Diligent::VT_FLOAT32, Diligent::False};
-                r_layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
-                r_layout[index].InstanceDataStepRate = 1;
-            }
+            const Diligent::Uint32 instance_stride =
+                static_cast<Diligent::Uint32>(sizeof(RenderInstance));
+            r_layout[1] = {9, 1, 4, Diligent::VT_FLOAT32, Diligent::False,
+                           static_cast<Diligent::Uint32>(
+                               offsetof(RenderInstance, shadow_transform_x)),
+                           instance_stride, Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE, 1};
+            r_layout[2] = {10, 1, 4, Diligent::VT_FLOAT32, Diligent::False,
+                           static_cast<Diligent::Uint32>(
+                               offsetof(RenderInstance, shadow_transform_y)),
+                           instance_stride, Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE, 1};
+            r_layout[3] = {11, 1, 4, Diligent::VT_FLOAT32, Diligent::False,
+                           static_cast<Diligent::Uint32>(
+                               offsetof(RenderInstance, shadow_transform_z)),
+                           instance_stride, Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE, 1};
         }
 
         bool create_scene_pipeline(Diligent::IRenderDevice* p_device,
