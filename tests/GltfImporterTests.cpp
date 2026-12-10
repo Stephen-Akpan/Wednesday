@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -169,6 +170,7 @@ namespace Wesd::tests
             const assets::CpuMaterial& material = scene->materials[0];
             require(material.base_color_image == 0 &&
                         material.metallic_roughness_image == 1 &&
+                        material.double_sided &&
                         material.metallic_roughness_sampler.min_filter ==
                             assets::CpuTextureFilter::Linear &&
                         material.metallic_roughness_sampler.mag_filter ==
@@ -189,11 +191,42 @@ namespace Wesd::tests
                                 }),
                     "unsupported katana normal map was not reported");
 
+            std::size_t aligned_normal_samples = 0;
+            std::size_t opposed_normal_samples = 0;
             for (const assets::CpuMesh& mesh : scene->meshes)
             {
                 require(mesh.material_index == 0 && !mesh.indices.empty(),
                         "katana primitive did not retain the shared material and indices");
+                for (const assets::CpuVertex& vertex : mesh.vertices)
+                {
+                    require(vertex.normal.is_finite() &&
+                                std::abs(vertex.normal.length_squared() - 1.0f) < 0.01f,
+                            "katana contains a missing or non-normalized vertex normal");
+                }
+                for (std::size_t index = 0; index + 2 < mesh.indices.size(); index += 3)
+                {
+                    const assets::CpuVertex& first = mesh.vertices[mesh.indices[index]];
+                    const assets::CpuVertex& second = mesh.vertices[mesh.indices[index + 1]];
+                    const assets::CpuVertex& third = mesh.vertices[mesh.indices[index + 2]];
+                    const math::Vector3 face_normal =
+                        (second.position - first.position)
+                            .cross(third.position - first.position)
+                            .normalized();
+                    for (const assets::CpuVertex* vertex : {&first, &second, &third})
+                    {
+                        const float alignment = vertex->normal.dot(face_normal);
+                        if (alignment > 0.05f)
+                            ++aligned_normal_samples;
+                        else if (alignment < -0.05f)
+                            ++opposed_normal_samples;
+                    }
+                }
             }
+            const std::size_t oriented_normal_samples =
+                aligned_normal_samples + opposed_normal_samples;
+            require(oriented_normal_samples > 0 &&
+                        aligned_normal_samples * 10 >= oriented_normal_samples * 9,
+                    "katana authored normals substantially disagree with triangle winding");
             const auto prepared = rendering::prepare_static_scene(*scene, 16.0f / 9.0f);
             require(prepared.succeeded(), prepared.diagnostic);
             require(prepared.data->batches.size() == 7,

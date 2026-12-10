@@ -3,9 +3,13 @@
 ## Status
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
-and Release. Bounded GPU integrations cover the bird and katana assets on
-D3D12/Vulkan, including render, benchmark, and deterministic final-frame
-material/lighting validation. Manual interactive controls remain unverified.
+and Release. Bounded GPU integrations cover the bird and katana assets and the
+combined renderer showcase on D3D12/Vulkan, including pixel-level material,
+lighting, and double-sided checks. A Release benchmark matrix covers both
+fixtures, backends, and 1/2/4 directional lights. The render-graph question has
+been evaluated and deferred; see the
+[final gates note](PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md).
+Manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -16,10 +20,11 @@ subscriptions; it has no serialization impact.
 ## Goal
 
 Grow the Phase 4 DiligentCore renderer into a reliable, measurable renderer
-that supports a useful material model, efficient repeated geometry, lighting,
-shadows, and the multi-pass scheduling those features require. Keep D3D12 and
-Vulkan on one engine-level rendering path, preserve the headless core boundary,
-and keep all device/context work on the renderer owner thread.
+that supports a useful material model, efficient repeated geometry, and
+lighting/shadows. Evaluate multi-pass scheduling only when the pass/resource
+complexity justifies it. Keep D3D12 and Vulkan on one engine-level rendering
+path, preserve the headless core boundary, and keep all device/context work on
+the renderer owner thread.
 
 "Mature" here means the renderer has stable resource/material/frame contracts,
 validated backend behavior, and measured performance for the first supported
@@ -101,16 +106,17 @@ Phase 4 defects.
 
 The labelled integration mode, deterministic resize exercise, and
 environment-unavailable skip reporting are implemented. Optional-renderer
-Debug and Release builds completed. All 16 bounded graphics tests pass in both
-configurations, covering bird and katana render/benchmark, sandbox, CLI
-readback, light-count benchmarks, and synthetic pixel validation for D3D12
-and Vulkan.
+Debug and Release builds completed. All 18 bounded graphics tests pass in both
+configurations, covering bird and katana render/benchmark, sandbox, combined
+showcase, CLI readback, light-count benchmarks, and imported-asset pixel
+validation for D3D12 and Vulkan.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
 or an explicit recorded skip reason; optional-renderer Debug and Release builds
-verified; headless CTest remains GPU-independent. A pixel-level content check
-now covers deterministic synthetic materials and lighting; exact katana
-appearance checks remain open and must not rely on fragile screenshot matching.
+verified; headless CTest remains GPU-independent. Pixel-level checks cover
+deterministic synthetic materials, imported bird/katana texture response, and
+lighting. Exact screenshot matching of the katana appearance remains out of
+scope; the checks assert bounded pixel changes rather than a golden image.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 
@@ -155,7 +161,11 @@ material inputs and is included in bounded render/benchmark integrations on
 both backends. Normal/occlusion/emissive textures and alpha blending remain
 unsupported and are reported. Synthetic pixel tests verify base-color texture,
 metallic/roughness-map response, and directional-light response on both
-backends; pixel-by-pixel expectations for the katana remain open.
+backends. Imported-asset readbacks show the expected texture/light pixel
+changes without requiring brittle golden images. The fixture's unit normals
+are predominantly aligned with triangle winding; double-sided materials now
+flip interpolated normals for back-facing fragments. Its normal map remains
+unsupported and reported.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -182,8 +192,8 @@ and main passes. A 64-primitive deterministic fixture verifies exact
 batched/unbatched RGBA readback equality and a reduction from 64 indexed draws
 to one draw. Its test output reports CPU submission and GPU time for comparison.
 
-The full 30-test CTest suite passes with the renderer enabled in both Debug
-and Release; all 16 D3D12/Vulkan graphics integrations pass in each
+The full 32-test CTest suite passes with the renderer enabled in both Debug
+and Release; all 18 D3D12/Vulkan graphics integrations pass in each
 configuration. The renderer-disabled Debug suite also passes all 13 tests.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
@@ -191,10 +201,10 @@ two-primitive fixture.
 **Exit gate:** representative repeated and compatible primitive workloads
 reduce draw submissions without changing output, backed by a larger synthetic
 workload and pixel-level checks. The 64-primitive workload passes that
-correctness gate; it is a controlled comparison, not a representative
-performance baseline. Record hardware and asset details before treating
-benchmark output as a performance baseline. One local Debug sample is
-recorded with the methodology in
+correctness gate; a Release asset/backend/light-count baseline matrix is
+recorded in the
+[showcase/final gates note](PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md).
+The older controlled Debug comparison remains in
 [the batching/light design note](PHASE_5_BATCHING_LIGHTING_DESIGN.md).
 
 ### 4. Add lighting and shadows
@@ -224,21 +234,24 @@ checks the four-light visible response, and reports GPU duration-query timing
 without imposing a noisy monotonicity threshold. CPU validation rejects more
 than four lights and invalid shadow indices.
 
-The local 1/2/4-light GPU timing sweep and 64-primitive batch comparison are
-recorded in the design note; they demonstrate that the CLI, duration queries,
-and bounded light path are measurable, not a general performance claim.
+The Release 1/2/4-light GPU timing sweep for both imported assets and backends,
+plus the 64-primitive batch comparison, is recorded in the final-gates and
+batching/light design notes. These demonstrate measurable workloads, not
+general performance claims.
 
-### 5. Introduce a render graph when multiple passes need it
+### 5. Evaluate whether a render graph is warranted
 
-Once the main color/depth and shadow passes exist, evaluate a small render
-graph/pass scheduler for explicit dependencies, resource transitions,
-transient lifetimes, and resize. Prefer the smallest design that solves those
-observed needs. Do not make a generic graph a prerequisite for materials or
-basic instancing.
+Evaluate whether a small render graph/pass scheduler is justified by explicit
+dependencies, resource transitions, transient lifetimes, or resize handling.
+Prefer the smallest design that solves observed needs. Do not make a generic
+graph a prerequisite for materials or basic instancing.
 
-**Exit gate:** pass ordering and resource lifetime are explicit and tested;
-adding a pass does not require hidden global ordering or backend-specific
-logic in scene traversal.
+**Decision:** evaluated and deferred. The optional shadow depth pass always
+precedes the main pass, which samples its map; current resource transitions
+and lifetimes are explicit and there is no reordering, transient aliasing, or
+complex reuse to schedule. Revisit when additional independent passes or
+resource-lifetime complexity create a concrete problem. Details are in the
+[showcase/final gates note](PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md).
 
 ## Testing and CLI
 

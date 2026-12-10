@@ -1,18 +1,24 @@
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
 #include "wednesday/core/EngineContext.hpp"
+#include "wednesday/math/Basis.hpp"
+#include "wednesday/math/Transform3D.hpp"
 #include "wednesday/rendering/Renderer.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -21,6 +27,7 @@ namespace
     struct ClientOptions
     {
         std::filesystem::path asset_path;
+        bool showcase = false;
         Wesd::rendering::InteractiveSceneOptions renderer;
         std::size_t worker_count = 1;
     };
@@ -51,20 +58,20 @@ namespace
             r_options.asset_path = argv[1];
             option_start = 2;
         }
-        if (r_options.asset_path.empty())
-        {
-            std::cerr << "Expected a .gltf or .glb asset path.\n";
-            return false;
-        }
-
         r_options.worker_count = automatic_worker_count();
         bool backend_seen = false;
         bool workers_seen = false;
         bool frames_seen = false;
+        bool showcase_seen = false;
         for (int index = option_start; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
-            if (argument == "--backend" && !backend_seen && index + 1 < argc)
+            if (argument == "--showcase" && !showcase_seen)
+            {
+                r_options.showcase = true;
+                showcase_seen = true;
+            }
+            else if (argument == "--backend" && !backend_seen && index + 1 < argc)
             {
                 const std::string_view backend(argv[++index]);
                 if (backend == "d3d12")
@@ -108,6 +115,12 @@ namespace
             }
         }
 
+        if ((r_options.showcase && !r_options.asset_path.empty()) ||
+            (!r_options.showcase && r_options.asset_path.empty()))
+        {
+            std::cerr << "Specify either an asset path or --showcase, but not both.\n";
+            return false;
+        }
         if (!backend_seen)
         {
             std::cerr << "Specify a renderer backend with --backend d3d12|vulkan.\n";
@@ -167,12 +180,207 @@ namespace
         return result;
     }
 
+    void append_showcase_asset(Wesd::assets::CpuStaticScene& r_target,
+                               const Wesd::assets::CpuStaticScene& p_source,
+                               std::string_view p_label,
+                               float p_model_scale,
+                               const Wesd::math::Transform3D& p_root_transform)
+    {
+        if (!std::isfinite(p_model_scale) || p_model_scale <= 0.0f)
+            throw std::invalid_argument("Showcase model scale must be positive and finite");
+        const std::size_t mesh_offset = r_target.meshes.size();
+        const std::size_t material_offset = r_target.materials.size();
+        const std::size_t image_offset = r_target.images.size();
+        const std::size_t group_index = r_target.nodes.size();
+
+        Wesd::assets::CpuSceneNode group;
+        group.name = std::string(p_label) + " group";
+        group.local_transform = p_root_transform;
+        r_target.nodes.push_back(std::move(group));
+        const std::size_t node_offset = r_target.nodes.size();
+
+        for (const Wesd::assets::CpuImage& image : p_source.images)
+            r_target.images.push_back(image);
+        for (const Wesd::assets::CpuMaterial& source_material : p_source.materials)
+        {
+            Wesd::assets::CpuMaterial material = source_material;
+            const auto offset_image = [&](std::optional<std::size_t>& r_image_index)
+            {
+                if (!r_image_index)
+                    return;
+                if (*r_image_index >= p_source.images.size() ||
+                    *r_image_index > std::numeric_limits<std::size_t>::max() - image_offset)
+                {
+                    throw std::runtime_error(std::string(p_label) +
+                                             " has an invalid material image reference");
+                }
+                *r_image_index += image_offset;
+            };
+            offset_image(material.base_color_image);
+            offset_image(material.metallic_roughness_image);
+            r_target.materials.push_back(std::move(material));
+        }
+        for (const Wesd::assets::CpuMesh& source_mesh : p_source.meshes)
+        {
+            Wesd::assets::CpuMesh mesh = source_mesh;
+            for (Wesd::assets::CpuVertex& vertex : mesh.vertices)
+                vertex.position = vertex.position * p_model_scale;
+            mesh.bounds_min = mesh.bounds_min * p_model_scale;
+            mesh.bounds_max = mesh.bounds_max * p_model_scale;
+            if (mesh.material_index)
+            {
+                if (*mesh.material_index >= p_source.materials.size() ||
+                    *mesh.material_index >
+                        std::numeric_limits<std::size_t>::max() - material_offset)
+                {
+                    throw std::runtime_error(std::string(p_label) +
+                                             " has an invalid mesh material reference");
+                }
+                *mesh.material_index += material_offset;
+            }
+            r_target.meshes.push_back(std::move(mesh));
+        }
+
+        std::vector<std::size_t> roots = p_source.root_nodes;
+        if (roots.empty())
+        {
+            for (std::size_t node_index = 0; node_index < p_source.nodes.size(); ++node_index)
+            {
+                if (p_source.nodes[node_index].parent_index ==
+                    Wesd::assets::CpuSceneNode::no_parent)
+                {
+                    roots.push_back(node_index);
+                }
+            }
+        }
+        if (!p_source.nodes.empty() && roots.empty())
+            throw std::runtime_error(std::string(p_label) + " has no root scene nodes");
+        for (const std::size_t root_index : roots)
+        {
+            if (root_index >= p_source.nodes.size() ||
+                p_source.nodes[root_index].parent_index !=
+                    Wesd::assets::CpuSceneNode::no_parent)
+            {
+                throw std::runtime_error(std::string(p_label) +
+                                         " has an invalid root scene node");
+            }
+        }
+
+        for (std::size_t node_index = 0; node_index < p_source.nodes.size(); ++node_index)
+        {
+            Wesd::assets::CpuSceneNode node = p_source.nodes[node_index];
+            node.local_transform.origin = node.local_transform.origin * p_model_scale;
+            if (node.parent_index == Wesd::assets::CpuSceneNode::no_parent)
+            {
+                node.parent_index = group_index;
+                r_target.nodes[group_index].children.push_back(node_offset + node_index);
+            }
+            else
+            {
+                if (node.parent_index >= p_source.nodes.size())
+                    throw std::runtime_error(std::string(p_label) +
+                                             " has an invalid parent node reference");
+                node.parent_index += node_offset;
+            }
+            for (std::size_t& child_index : node.children)
+            {
+                if (child_index >= p_source.nodes.size())
+                    throw std::runtime_error(std::string(p_label) +
+                                             " has an invalid child node reference");
+                child_index += node_offset;
+            }
+            for (std::size_t& referenced_mesh : node.meshes)
+            {
+                if (referenced_mesh >= p_source.meshes.size() ||
+                    referenced_mesh > std::numeric_limits<std::size_t>::max() - mesh_offset)
+                {
+                    throw std::runtime_error(std::string(p_label) +
+                                             " has an invalid node mesh reference");
+                }
+                referenced_mesh += mesh_offset;
+            }
+            r_target.nodes.push_back(std::move(node));
+        }
+        r_target.root_nodes.push_back(group_index);
+        if (p_source.source_bytes >
+            std::numeric_limits<std::uint64_t>::max() - r_target.source_bytes)
+        {
+            throw std::runtime_error("Showcase source byte count overflowed");
+        }
+        r_target.source_bytes += p_source.source_bytes;
+        for (const std::string& warning : p_source.warnings)
+        {
+            r_target.warnings.push_back(std::string(p_label) + ": " + warning);
+        }
+    }
+
+    std::shared_ptr<const Wesd::assets::CpuStaticScene> make_showcase_scene(
+        const Wesd::assets::CpuStaticScene& p_bird,
+        const Wesd::assets::CpuStaticScene& p_katana)
+    {
+        using Wesd::assets::CpuMaterial;
+        using Wesd::assets::CpuMesh;
+        using Wesd::assets::CpuSceneNode;
+        using Wesd::math::Basis;
+        using Wesd::math::Transform3D;
+        auto scene = std::make_shared<Wesd::assets::CpuStaticScene>();
+        append_showcase_asset(*scene, p_bird, "Bird", 1.35f,
+                              Transform3D{Basis{}, {-1.4f, 0.03f, 0.0f}});
+        append_showcase_asset(*scene, p_katana, "Katana", 0.015f,
+                              Transform3D{Basis{}, {2.1f, -0.05f, -1.5f}});
+
+        CpuMaterial floor_material;
+        floor_material.name = "Showcase rough floor";
+        floor_material.base_color = {0.17f, 0.19f, 0.22f, 1.0f};
+        floor_material.metallic = 0.0f;
+        floor_material.roughness = 0.9f;
+        const std::size_t floor_material_index = scene->materials.size();
+        scene->materials.push_back(std::move(floor_material));
+
+        CpuMesh floor;
+        floor.name = "Showcase floor";
+        floor.material_index = floor_material_index;
+        floor.vertices = {
+            {{-4.0f, 0.0f, -4.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}},
+            {{-4.0f, 0.0f, 4.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 8.0f}},
+            {{4.0f, 0.0f, 4.0f}, {0.0f, 1.0f, 0.0f}, {8.0f, 8.0f}},
+            {{4.0f, 0.0f, -4.0f}, {0.0f, 1.0f, 0.0f}, {8.0f, 0.0f}},
+        };
+        floor.indices = {0, 1, 2, 0, 2, 3};
+        const std::size_t floor_mesh_index = scene->meshes.size();
+        scene->meshes.push_back(std::move(floor));
+        const std::size_t floor_node_index = scene->nodes.size();
+        CpuSceneNode floor_node;
+        floor_node.name = "Showcase floor node";
+        floor_node.meshes.push_back(floor_mesh_index);
+        scene->nodes.push_back(std::move(floor_node));
+        scene->root_nodes.push_back(floor_node_index);
+        return scene;
+    }
+
+    ImportedScene import_showcase(Wesd::EngineContext& p_engine)
+    {
+        const std::filesystem::path fixture_directory =
+            std::filesystem::path(WEDNESDAY_SOURCE_DIR) / "tests" / "fixtures";
+        ImportedScene bird = import_scene(p_engine, fixture_directory / "bird.glb");
+        if (!bird.scene)
+            return bird;
+        ImportedScene katana =
+            import_scene(p_engine, fixture_directory / "damascus_steel_katana.glb");
+        if (!katana.scene)
+            return katana;
+        return {make_showcase_scene(*bird.scene, *katana.scene), std::nullopt};
+    }
+
     void print_usage()
     {
         std::cerr << "Usage: wednesday_renderer_sandbox <asset.gltf|asset.glb> "
                   << "--backend d3d12|vulkan [--workers N|auto] [--frames N]\n"
+                  << "   or: wednesday_renderer_sandbox --showcase "
+                  << "--backend d3d12|vulkan [--workers N|auto] [--frames N]\n"
                   << "Without --frames, the window stays open until Escape or close.\n"
-                  << "Arrow keys orbit; -/= zoom.\n";
+                  << "Arrow keys orbit; -/= zoom. The showcase combines the bird, "
+                  << "katana, and a shadow-receiving floor.\n";
     }
 } // namespace
 
@@ -194,7 +402,9 @@ int main(int argc, char** argv)
     try
     {
         Wesd::EngineContext engine({options.worker_count, 8}, std::cerr);
-        ImportedScene imported = import_scene(engine, options.asset_path);
+        ImportedScene imported = options.showcase
+                                     ? import_showcase(engine)
+                                     : import_scene(engine, options.asset_path);
         engine.shutdown();
         if (!imported.scene)
         {
@@ -211,11 +421,24 @@ int main(int argc, char** argv)
             return 1;
         }
 
-        std::cout << "Loading " << options.asset_path.string() << " on the "
-                  << (options.renderer.backend == Wesd::rendering::RendererBackend::D3D12
-                          ? "D3D12"
-                          : "Vulkan")
-                  << " backend.\n";
+        const char* const backend_name =
+            options.renderer.backend == Wesd::rendering::RendererBackend::D3D12
+                ? "D3D12"
+                : "Vulkan";
+        if (options.showcase)
+        {
+            options.renderer.lighting.ambient_color = {0.06f, 0.06f, 0.06f};
+            options.renderer.lighting.directional_lights = {
+                {{-0.45f, 0.82f, 0.35f}, {1.0f, 0.94f, 0.84f}, 2.2f}};
+            options.renderer.lighting.shadow_light_index = 0;
+            std::cout << "Loading renderer showcase (bird, katana, and floor) on the "
+                      << backend_name << " backend.\n";
+        }
+        else
+        {
+            std::cout << "Loading " << options.asset_path.string() << " on the "
+                      << backend_name << " backend.\n";
+        }
         if (options.renderer.frame_limit)
             std::cout << "Frame limit: " << *options.renderer.frame_limit << '\n';
         else
@@ -236,6 +459,11 @@ int main(int argc, char** argv)
                   << "Indexed draws: " << result.indexed_draws << '\n'
                   << "Shadow draws: " << result.shadow_draws << '\n'
                   << "Instances submitted: " << result.instances_submitted << '\n';
+        if (options.showcase)
+        {
+            std::cout << "Showcase draw summary: indexed=" << result.indexed_draws
+                      << ", shadow=" << result.shadow_draws << '\n';
+        }
         for (const std::string& warning : result.warnings)
             std::cout << "Warning: " << warning << '\n';
         return 0;

@@ -276,6 +276,7 @@ cbuffer MaterialConstants
     float Metallic;
     float Roughness;
     uint HasMetallicRoughnessTexture;
+    uint DoubleSided;
 };
 
 cbuffer LightingConstants
@@ -307,13 +308,15 @@ float3 FresnelSchlick(float view_half, float3 reflectance)
     return reflectance + (1.0 - reflectance) * pow(1.0 - view_half, 5.0);
 }
 
-void main(in PSInput Input, out PSOutput Output)
+void main(in PSInput Input, bool IsFrontFace : SV_IsFrontFace, out PSOutput Output)
 {
     float4 Color = BaseColorTexture.Sample(BaseColorSampler, Input.TexCoord) * BaseColorFactor;
     if (AlphaMode == 1 && Color.a < AlphaCutoff)
         discard;
 
     float3 normal = normalize(Input.Normal);
+    if (DoubleSided != 0 && !IsFrontFace)
+        normal = -normal;
     float3 view = normalize(ViewDirection.xyz);
     float metallic = Metallic;
     float roughness = Roughness;
@@ -545,7 +548,8 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             float metallic = 1.0f;
             float roughness = 1.0f;
             std::uint32_t has_metallic_roughness_texture = 0;
-            std::array<std::uint32_t, 3> padding{};
+            std::uint32_t double_sided = 0;
+            std::array<std::uint32_t, 2> padding{};
         };
         static_assert(sizeof(MaterialConstants) == 48);
 
@@ -875,6 +879,7 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                 constants.roughness = p_material->roughness;
                 constants.has_metallic_roughness_texture =
                     p_material->metallic_roughness_image ? 1U : 0U;
+                constants.double_sided = p_material->double_sided ? 1U : 0U;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:

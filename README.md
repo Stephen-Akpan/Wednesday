@@ -28,7 +28,8 @@ and its games is not a goal.
   references to the same primitive, and batches compatible same-material
   primitives that share a node-instance sequence. Its current lighting path
   supports metallic/roughness factors, ambient plus up to four directional
-  lights (one may cast shadows), and a directional shadow map.
+  lights (one may cast shadows), and a directional shadow map. The opt-in
+  showcase combines the bird and katana fixtures with a rough floor receiver.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests with
   deterministic material/lighting pixel checks and batched-output equivalence
@@ -41,20 +42,25 @@ The renderer's first lighting slice uses Cook-Torrance/GGX shading with
 metallic/roughness factors and linear metallic-roughness textures, one ambient
 and up to four directional lights, and a 1024x1024 directional shadow map with
 3x3 PCF filtering. Missing glTF vertex normals are generated from triangle geometry.
+Double-sided glTF materials reverse their interpolated normal on back-facing
+fragments.
 Normal, occlusion, and emissive maps, punctual glTF lights, Forward+ culling,
 alpha blending, animation, skinning, and editor features remain unsupported.
 The katana fixture exercises seven primitives and base-color/metallic-
 roughness texture uploads on both backends; its normal map is explicitly
-reported as unsupported. A synthetic GPU fixture verifies base-color,
-metallic/roughness, direct-light, and shadow pixel responses; the katana's
-exact appearance is not yet asserted pixel-by-pixel. A 64-primitive synthetic
+reported as unsupported. Its authored normals are normalized, though some
+triangles disagree with their winding; the double-sided shading rule handles
+back faces, but does not replace a supported normal map. GPU readback tests
+verify imported bird base-color and katana metallic/roughness texture response,
+as well as direct lighting and shadows, on both backends. A 64-primitive synthetic
 workload verifies pixel-identical batching as indexed draws fall from 64 to 1;
 a 1/2/4-light sweep checks visible response and reports GPU duration. Use
 `--readback` for a bounded final-frame pixel summary. See the [Phase 5 renderer
 plan](docs/PHASE_5_PLAN.md), [lighting design](docs/PHASE_5_LIGHTING_DESIGN.md),
 [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), [readback
 design](docs/PHASE_5_READBACK_DESIGN.md), and [batching/light
-design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md) for current scope.
+design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md) and [showcase/final gates
+design](docs/PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md) for current scope.
 
 The katana test asset is “Damascus Steel Katana” by AtaTan, from
 [Sketchfab](https://sketchfab.com/3d-models/damascus-steel-katana-8a5a61d8876d4e85b6b776af2565da88),
@@ -129,6 +135,17 @@ Arrow keys orbit the view, `-` and `=` zoom, and Escape closes the window.
 GLFW events are translated into the engine input API before the controls read
 input state.
 
+Run the opt-in renderer showcase using the checked-in bird and katana assets,
+with a directional shadow light and floor receiver:
+
+```powershell
+C:\wednesday-render-build\Debug\wednesday_renderer_sandbox.exe `
+  --showcase --backend d3d12 --workers auto
+```
+
+Add `--frames 30` for an automated bounded run. The GPU integration suite
+checks the showcase's nine indexed/shadow draws per frame on D3D12 and Vulkan.
+
 Run a repeatable, bounded renderer benchmark against a scene:
 
 ```powershell
@@ -177,15 +194,18 @@ Detailed decisions, scope, and verification notes:
   [Phase 4 implementation design](docs/PHASE_4_IMPLEMENTATION_DESIGN.md)
 - [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
   [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md),
-  [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), and
-  [readback design](docs/PHASE_5_READBACK_DESIGN.md) and
-  [batching/light design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md)
+  [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md),
+  [readback design](docs/PHASE_5_READBACK_DESIGN.md),
+  [batching/light design](docs/PHASE_5_BATCHING_LIGHTING_DESIGN.md), and
+  [showcase/final gates design](docs/PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md)
 
 Recent Windows x64 verification includes Debug and Release builds, the
 renderer-disabled headless configuration, and bounded D3D12/Vulkan render,
-benchmark, sandbox, readback, batching-equivalence, and synthetic
-material/lighting tests. The GPU tests check asset loading, material response,
-directional lighting and shadows, batching output/draw reduction, light counts
-1/2/4, resize, and shutdown. Benchmark measurements are reported without a
-hardware-independent performance threshold; broader scene baselines and
-manual interactive input checks remain future work.
+benchmark, sandbox, showcase, readback, batching-equivalence, and imported
+asset material/lighting tests. The GPU tests check asset loading, material
+response, directional lighting and shadows, batching output/draw reduction,
+light counts 1/2/4, resize, and shutdown. A Release baseline matrix for bird
+and katana, both backends, and 1/2/4 lights is recorded in the
+[showcase/final gates design](docs/PHASE_5_SHOWCASE_AND_FINAL_GATES_DESIGN.md);
+measurements are machine-specific observations, not performance thresholds.
+Manual interactive input checks remain future work.

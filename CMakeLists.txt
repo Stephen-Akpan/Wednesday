@@ -155,6 +155,8 @@ if(WEDNESDAY_BUILD_RENDERER)
         wednesday_math
         wednesday_renderer)
     target_compile_features(wednesday_renderer_sandbox PRIVATE cxx_std_20)
+    target_compile_definitions(wednesday_renderer_sandbox PRIVATE
+        WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(wednesday_renderer_sandbox PROPERTIES CXX_EXTENSIONS OFF)
 
     add_executable(wednesday_renderer_validation tests/RendererValidationTests.cpp)
@@ -163,6 +165,8 @@ if(WEDNESDAY_BUILD_RENDERER)
         wednesday_math
         wednesday_renderer)
     target_compile_features(wednesday_renderer_validation PRIVATE cxx_std_20)
+    target_compile_definitions(wednesday_renderer_validation PRIVATE
+        WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(wednesday_renderer_validation PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
@@ -348,6 +352,20 @@ if(BUILD_TESTING)
                     PASS_REGULAR_EXPRESSION "Indexed draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
+            add_test(
+                NAME wednesday-showcase-${backend}-integration
+                COMMAND wednesday_renderer_sandbox
+                    --showcase
+                    --backend ${backend}
+                    --workers 1
+                    --frames 6)
+            set_tests_properties(
+                wednesday-showcase-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;showcase;${backend}"
+                    PASS_REGULAR_EXPRESSION "Showcase draw summary: indexed=54, shadow=54"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 120)
             add_test(
                 NAME wednesday-readback-${backend}-integration
                 COMMAND wednesday render

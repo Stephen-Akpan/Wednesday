@@ -1,18 +1,26 @@
 #include "wednesday/assets/AssetPipeline.hpp"
+#include "wednesday/assets/GltfStaticSceneImporter.hpp"
+#include "wednesday/core/Logger.hpp"
 #include "wednesday/math/Vector3.hpp"
 #include "wednesday/rendering/Renderer.hpp"
+#include "wednesday/core/WorkerPool.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -22,6 +30,9 @@ namespace
     using Wesd::assets::CpuMesh;
     using Wesd::assets::CpuStaticScene;
     using Wesd::assets::CpuVertex;
+    using Wesd::assets::AssetPipeline;
+    using Wesd::assets::AssetState;
+    using Wesd::assets::GltfStaticSceneImporter;
     using Wesd::math::Vector3;
     using Wesd::rendering::RendererBackend;
     using Wesd::rendering::RendererFrameCapture;
@@ -149,6 +160,24 @@ namespace
             scene.meshes.push_back(
                 make_quad(basis, centers[material], 0.0f, 0.0f, 0.22f, 0.22f, material));
         }
+        return scene;
+    }
+
+    CpuStaticScene make_double_sided_scene()
+    {
+        const CameraBasis basis = camera_basis();
+        CpuStaticScene scene;
+        CpuMaterial material;
+        material.name = "double-sided validation material";
+        material.base_color = {0.72f, 0.3f, 0.12f, 1.0f};
+        material.metallic = 0.0f;
+        material.roughness = 0.8f;
+        scene.materials.push_back(material);
+        scene.meshes.push_back(
+            make_quad(basis, -0.5f, 0.0f, 0.0f, 0.32f, 0.32f, 0));
+        CpuMesh reversed = make_quad(basis, 0.5f, 0.0f, 0.0f, 0.32f, 0.32f, 0);
+        reversed.indices = {0, 2, 1, 0, 3, 2};
+        scene.meshes.push_back(std::move(reversed));
         return scene;
     }
 
@@ -283,6 +312,50 @@ namespace
         options.benchmark_warmup_frames = p_warmup_frames;
         options.lighting = p_lighting;
         return Wesd::rendering::run_scene_frames(p_scene, options);
+    }
+
+    std::shared_ptr<const CpuStaticScene> import_fixture(std::string_view p_filename)
+    {
+        std::ostringstream log_output;
+        Wesd::Logger logger(log_output);
+        Wesd::WorkerPool workers(2, 8, logger);
+        auto importer = std::make_shared<GltfStaticSceneImporter>();
+        AssetPipeline pipeline(workers, importer, 1);
+        const std::filesystem::path path =
+            std::filesystem::path(WEDNESDAY_SOURCE_DIR) / "tests" / "fixtures" / p_filename;
+        auto handle = pipeline.request_static_scene(path);
+        std::shared_ptr<const CpuStaticScene> scene;
+        std::string failure;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            pipeline.pump_completions();
+            const AssetState state = handle.state();
+            if (state == AssetState::Ready)
+            {
+                scene = handle.get();
+                if (!scene)
+                    failure = "asset pipeline reported Ready without publishing a scene";
+                break;
+            }
+            if (state == AssetState::Failed || state == AssetState::Cancelled)
+            {
+                const auto error = handle.error();
+                failure = error ? error->message : "import failed without an error diagnostic";
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!scene && failure.empty())
+        {
+            handle.cancel();
+            failure = "timed out waiting for fixture import";
+        }
+        pipeline.shutdown();
+        workers.shutdown();
+        if (!scene)
+            throw std::runtime_error("fixture import failed for " + path.string() + ": " + failure);
+        return scene;
     }
 
     RendererResult require_success(RendererResult p_result, std::string_view p_context);
@@ -511,6 +584,26 @@ namespace
             throw std::runtime_error("directional light did not add visible direct illumination");
     }
 
+    void validate_double_sided_response(RendererBackend p_backend)
+    {
+        const CpuStaticScene one_sided = make_double_sided_scene();
+        CpuStaticScene double_sided = one_sided;
+        double_sided.materials[0].double_sided = true;
+        const SceneLighting lighting = make_directional_lighting(1);
+        const RendererFrameCapture one_sided_capture =
+            require_capture(render_capture(one_sided, p_backend, lighting),
+                            "one-sided back-face scene");
+        const RendererFrameCapture double_sided_capture =
+            require_capture(render_capture(double_sided, p_backend, lighting),
+                            "double-sided back-face scene");
+        const std::size_t changed_pixels =
+            count_changed_pixels(one_sided_capture, double_sided_capture);
+        std::cout << backend_name(p_backend) << " double-sided readback: "
+                  << changed_pixels << " pixels changed\n";
+        if (changed_pixels < 100)
+            throw std::runtime_error("double-sided material did not reverse back-face normals");
+    }
+
     void validate_shadow_response(RendererBackend p_backend)
     {
         SceneLighting lighting;
@@ -565,6 +658,61 @@ namespace
                 "directional shadow map did not darken the expected receiver area");
         }
     }
+
+    void validate_imported_asset_pixel_response(RendererBackend p_backend)
+    {
+        const std::shared_ptr<const CpuStaticScene> bird = import_fixture("bird.glb");
+        const std::shared_ptr<const CpuStaticScene> katana =
+            import_fixture("damascus_steel_katana.glb");
+        if (bird->materials.size() != 1 || !bird->materials[0].base_color_image)
+            throw std::runtime_error("bird fixture is missing its imported base-color texture");
+        if (katana->materials.size() != 1 ||
+            !katana->materials[0].metallic_roughness_image)
+        {
+            throw std::runtime_error("katana fixture is missing its metallic-roughness texture");
+        }
+
+        const SceneLighting lighting = make_directional_lighting(1);
+        CpuStaticScene bird_without_texture = *bird;
+        bird_without_texture.materials[0].base_color_image.reset();
+        const RendererFrameCapture bird_textured = require_capture(
+            render_capture(*bird, p_backend, lighting), "textured bird fixture");
+        const RendererFrameCapture bird_untextured = require_capture(
+            render_capture(bird_without_texture, p_backend, lighting),
+            "untextured bird fixture");
+        const std::size_t bird_texture_pixels =
+            count_changed_pixels(bird_textured, bird_untextured);
+        SceneLighting bird_ambient_lighting = lighting;
+        bird_ambient_lighting.directional_lights[0].intensity = 0.0f;
+        const RendererFrameCapture bird_ambient = require_capture(
+            render_capture(*bird, p_backend, bird_ambient_lighting),
+            "ambient-only bird fixture");
+        const std::size_t bird_lighting_pixels =
+            count_changed_pixels(bird_textured, bird_ambient);
+        std::cout << backend_name(p_backend) << " bird fixture readback: "
+                  << bird_texture_pixels << " texture-responsive pixels, "
+                  << bird_lighting_pixels << " light-responsive pixels\n";
+        if (bird_texture_pixels < 500 || bird_lighting_pixels < 500)
+            throw std::runtime_error(
+                "imported bird fixture did not show base-color texture and direct-light response");
+
+        CpuStaticScene katana_without_metallic_roughness = *katana;
+        katana_without_metallic_roughness.materials[0].metallic_roughness_image.reset();
+        const RendererFrameCapture katana_textured = require_capture(
+            render_capture(*katana, p_backend, lighting), "textured katana fixture");
+        const RendererFrameCapture katana_untextured = require_capture(
+            render_capture(katana_without_metallic_roughness, p_backend, lighting),
+            "katana without metallic-roughness texture");
+        const std::size_t katana_texture_pixels =
+            count_changed_pixels(katana_textured, katana_untextured);
+        std::cout << backend_name(p_backend) << " katana fixture readback: "
+                  << katana_texture_pixels << " metallic/roughness-responsive pixels\n";
+        if (katana_texture_pixels < 100)
+        {
+            throw std::runtime_error(
+                "imported katana metallic-roughness texture did not change rendered pixels");
+        }
+    }
 } // namespace
 
 int main(int p_argc, char** p_argv)
@@ -575,7 +723,9 @@ int main(int p_argc, char** p_argv)
             throw std::invalid_argument("usage: wednesday_renderer_validation d3d12|vulkan");
         const RendererBackend backend = parse_backend(p_argv[1]);
         validate_material_and_light_response(backend);
+        validate_double_sided_response(backend);
         validate_shadow_response(backend);
+        validate_imported_asset_pixel_response(backend);
         validate_batching_and_lighting_sweep(backend);
         std::cout << "Renderer pixel validation passed.\n";
         return 0;
