@@ -4,8 +4,8 @@
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Bounded GPU integrations cover the bird and katana assets on
-D3D12/Vulkan, including render and benchmark runs. Pixel-level lighting output
-and manual interactive controls remain unverified.
+D3D12/Vulkan, including render, benchmark, and deterministic final-frame
+material/lighting validation. Manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -37,9 +37,9 @@ headless CTest suite, and report environment unavailability as a CTest skip.
 
 The Debug and Release optional-renderer builds and bounded D3D12/Vulkan
 integration tests are now verified locally. Scene runs require and report
-indexed-draw submission, but a draw call does not prove visible pixels. A
-controlled readback/content assertion remains desirable; avoid fragile
-screenshot matching.
+indexed-draw submission. Optional final-frame readback and controlled content
+assertions now verify known material, direct-light, and shadow responses
+without relying on fragile screenshot matching.
 
 The earlier D3D12 and Vulkan smoke results are now supplemented by repeatable
 GPU integration coverage. Textures, material factors, instancing/batching,
@@ -101,15 +101,15 @@ Phase 4 defects.
 
 The labelled integration mode, deterministic resize exercise, and
 environment-unavailable skip reporting are implemented. Optional-renderer
-Debug and Release builds completed. The ten bounded graphics tests (bird and
-katana render/benchmark, plus sandbox for D3D12 and Vulkan) pass on the current
-Windows machine. Pixel-level output verification is still desirable without
-relying on brittle screenshot comparison.
+Debug and Release builds completed. The fourteen bounded graphics tests (bird
+and katana render/benchmark, sandbox, CLI readback, and synthetic pixel
+validation for D3D12 and Vulkan) pass on the current Windows machine.
 
 **Exit gate:** repeatable D3D12 and Vulkan integration runs where available,
 or an explicit recorded skip reason; optional-renderer Debug and Release builds
 verified; headless CTest remains GPU-independent. A pixel-level content check
-remains desirable but is not a gate if it requires fragile capture matching.
+now covers deterministic synthetic materials and lighting; exact katana
+appearance checks remain open and must not rely on fragile screenshot matching.
 
 ### 1. Stabilize frame submission and GPU resource ownership
 
@@ -152,7 +152,9 @@ The Cook-Torrance/GGX path multiplies metallic by the texture blue channel and
 roughness by green. The katana fixture has seven primitives sharing these
 material inputs and is included in bounded render/benchmark integrations on
 both backends. Normal/occlusion/emissive textures and alpha blending remain
-unsupported and are reported. Pixel-level output verification remains open.
+unsupported and are reported. Synthetic pixel tests verify base-color texture,
+metallic/roughness-map response, and directional-light response on both
+backends; pixel-by-pixel expectations for the katana remain open.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -176,10 +178,11 @@ An opt-in `wednesday render --benchmark` mode now reports warm-up-excluded
 draw/instance counts and CPU submission timing, plus geometry, texture, and
 instance upload payload sizes. Backend-labelled GPU tests validate the reported
 draw totals. Broader cross-node batching, representative baseline measurements,
-and pixel-level visual equivalence checks remain open.
+and pixel-level visual equivalence checks for the batched output remain open.
 
-Headless CTest and all ten bounded D3D12/Vulkan render, benchmark, and sandbox
-integrations pass in Debug and Release.
+Headless CTest and all fourteen bounded D3D12/Vulkan render, benchmark,
+sandbox, readback, and synthetic validation integrations pass in Debug and
+Release.
 The GPU render tests require exactly one indexed draw per frame for the
 two-primitive fixture.
 
@@ -209,9 +212,10 @@ implemented with metallic/roughness factor shading and one 1024x1024
 directional shadow map using 3x3 PCF. The shadow projection fits prepared
 scene bounds. The bird and katana fixtures exercise textured paths on D3D12
 and Vulkan. GPU integrations verify shadow draw submission and material
-resource creation. Pixel-level lighting/shadow validation, multiple lights,
-Forward+ culling, and light-count benchmarking remain open; the exit gate is
-not yet complete.
+resource creation. Deterministic readback tests verify directional illumination
+and that the shadow map darkens receiver pixels on both backends. Pixel-level
+validation of the imported katana, multiple lights, Forward+ culling, and
+light-count benchmarking remain open; the exit gate is not yet complete.
 
 ### 5. Introduce a render graph when multiple passes need it
 

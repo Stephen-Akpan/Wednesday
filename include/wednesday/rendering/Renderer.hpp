@@ -42,6 +42,7 @@ namespace Wesd::rendering
         std::size_t frame_count = 1;
         std::uint32_t width = 1280;
         std::uint32_t height = 720;
+        bool capture_final_frame = false;
         std::optional<WindowResizeProbe> resize_probe;
         std::optional<std::size_t> benchmark_warmup_frames;
         SceneLighting lighting;
@@ -70,6 +71,13 @@ namespace Wesd::rendering
         std::uint64_t instance_upload_bytes = 0;
     };
 
+    struct RendererFrameCapture
+    {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::vector<std::uint8_t> rgba8_srgb;
+    };
+
     struct RendererResult
     {
         RendererStatus status = RendererStatus::Failed;
@@ -81,6 +89,7 @@ namespace Wesd::rendering
         std::string diagnostic;
         std::vector<std::string> warnings;
         std::optional<RendererBenchmark> benchmark;
+        std::optional<RendererFrameCapture> captured_frame;
     };
 
     RendererResult run_clear_frames(const ClearFrameOptions& p_options);

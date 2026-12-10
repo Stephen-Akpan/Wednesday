@@ -1106,6 +1106,134 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             return true;
         }
 
+        bool capture_swap_chain_frame(
+            Diligent::IRenderDevice* p_device, Diligent::IDeviceContext* p_context,
+            Diligent::ISwapChain* p_swap_chain, RendererFrameCapture& r_capture,
+            std::string& r_diagnostic)
+        {
+            Diligent::ITextureView* back_buffer_view =
+                p_swap_chain->GetCurrentBackBufferRTV();
+            Diligent::ITexture* back_buffer =
+                back_buffer_view != nullptr ? back_buffer_view->GetTexture() : nullptr;
+            if (back_buffer == nullptr)
+            {
+                r_diagnostic = "Cannot capture a missing swap-chain back buffer.";
+                return false;
+            }
+
+            const Diligent::TextureDesc& source_description = back_buffer->GetDesc();
+            bool source_is_srgb = false;
+            bool source_is_bgra = false;
+            switch (source_description.Format)
+            {
+            case Diligent::TEX_FORMAT_RGBA8_UNORM:
+                break;
+            case Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB:
+                source_is_srgb = true;
+                break;
+            case Diligent::TEX_FORMAT_BGRA8_UNORM:
+                source_is_bgra = true;
+                break;
+            case Diligent::TEX_FORMAT_BGRA8_UNORM_SRGB:
+                source_is_srgb = true;
+                source_is_bgra = true;
+                break;
+            default:
+                r_diagnostic =
+                    "Frame capture requires an RGBA8 or BGRA8 UNORM swap-chain back buffer.";
+                return false;
+            }
+            if (source_description.Width == 0 || source_description.Height == 0 ||
+                source_description.Width > std::numeric_limits<std::size_t>::max() / 4 ||
+                source_description.Height >
+                    std::numeric_limits<std::size_t>::max() /
+                        (static_cast<std::size_t>(source_description.Width) * 4))
+            {
+                r_diagnostic = "Swap-chain dimensions exceed frame capture limits.";
+                return false;
+            }
+
+            Diligent::TextureDesc staging_description;
+            staging_description.Name = "Wednesday final-frame readback";
+            staging_description.Type = Diligent::RESOURCE_DIM_TEX_2D;
+            staging_description.Width = source_description.Width;
+            staging_description.Height = source_description.Height;
+            staging_description.Format = source_description.Format;
+            staging_description.Usage = Diligent::USAGE_STAGING;
+            staging_description.CPUAccessFlags = Diligent::CPU_ACCESS_READ;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> staging_texture;
+            p_device->CreateTexture(staging_description, nullptr, &staging_texture);
+            if (!staging_texture)
+            {
+                r_diagnostic = "DiligentCore failed to create the frame readback texture.";
+                return false;
+            }
+
+            const Diligent::CopyTextureAttribs copy_attributes{
+                back_buffer, Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                staging_texture, Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+            p_context->CopyTexture(copy_attributes);
+            p_context->WaitForIdle();
+
+            Diligent::MappedTextureSubresource mapped;
+            p_context->MapTextureSubresource(staging_texture, 0, 0, Diligent::MAP_READ,
+                                             Diligent::MAP_FLAG_DO_NOT_WAIT, nullptr, mapped);
+            if (mapped.pData == nullptr)
+            {
+                r_diagnostic = "DiligentCore failed to map the frame readback texture.";
+                return false;
+            }
+            const std::size_t row_bytes =
+                static_cast<std::size_t>(source_description.Width) * 4;
+            if (mapped.Stride < row_bytes)
+            {
+                p_context->UnmapTextureSubresource(staging_texture, 0, 0);
+                r_diagnostic = "DiligentCore returned an invalid frame readback row stride.";
+                return false;
+            }
+
+            RendererFrameCapture capture;
+            capture.width = source_description.Width;
+            capture.height = source_description.Height;
+            capture.rgba8_srgb.resize(row_bytes * capture.height);
+            const auto* source_bytes = static_cast<const std::uint8_t*>(mapped.pData);
+            const auto to_srgb = [](std::uint8_t p_value)
+            {
+                const float linear = static_cast<float>(p_value) / 255.0f;
+                const float srgb = linear <= 0.0031308f
+                    ? linear * 12.92f
+                    : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+                return static_cast<std::uint8_t>(
+                    std::lround(std::clamp(srgb, 0.0f, 1.0f) * 255.0f));
+            };
+            for (std::size_t row = 0; row < capture.height; ++row)
+            {
+                const auto* source_row = source_bytes + row * mapped.Stride;
+                auto* destination_row = capture.rgba8_srgb.data() + row * row_bytes;
+                if (!source_is_bgra && source_is_srgb)
+                {
+                    std::copy_n(source_row, row_bytes, destination_row);
+                    continue;
+                }
+                for (std::size_t column = 0; column < source_description.Width; ++column)
+                {
+                    const std::size_t offset = column * 4;
+                    const std::uint8_t red =
+                        source_row[offset + (source_is_bgra ? 2 : 0)];
+                    const std::uint8_t green = source_row[offset + 1];
+                    const std::uint8_t blue =
+                        source_row[offset + (source_is_bgra ? 0 : 2)];
+                    destination_row[offset] = source_is_srgb ? red : to_srgb(red);
+                    destination_row[offset + 1] = source_is_srgb ? green : to_srgb(green);
+                    destination_row[offset + 2] = source_is_srgb ? blue : to_srgb(blue);
+                    destination_row[offset + 3] = source_row[offset + 3];
+                }
+            }
+            p_context->UnmapTextureSubresource(staging_texture, 0, 0);
+            r_capture = std::move(capture);
+            return true;
+        }
+
         RendererResult run_frames(const ClearFrameOptions& p_options,
                                   const assets::CpuStaticScene* p_scene, bool p_interactive = false,
                                   bool p_frame_limited = false, InputBus* p_input_bus = nullptr)
@@ -1257,6 +1385,11 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
             Diligent::SwapChainDesc swap_chain_desc;
             swap_chain_desc.Width = p_options.width;
             swap_chain_desc.Height = p_options.height;
+            if (p_options.capture_final_frame)
+            {
+                swap_chain_desc.Usage = Diligent::SWAP_CHAIN_USAGE_RENDER_TARGET |
+                                        Diligent::SWAP_CHAIN_USAGE_COPY_SOURCE;
+            }
             if (p_options.backend == RendererBackend::D3D12)
             {
 #if defined(_WIN32)
@@ -1651,6 +1784,20 @@ void main(in float4 Position : SV_POSITION, out float Depth : SV_TARGET)
                     result.benchmark->instances_submitted += frame_instances_submitted;
                     result.benchmark->instance_upload_bytes +=
                         scene_instances.size() * sizeof(RenderInstance);
+                }
+                if (p_options.capture_final_frame &&
+                    result.frames_rendered + 1 == p_options.frame_count)
+                {
+                    context->SetRenderTargets(
+                        0, nullptr, nullptr,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
+                    if (!capture_swap_chain_frame(device, context, swap_chain,
+                                                 result.captured_frame.emplace(),
+                                                 result.diagnostic))
+                    {
+                        context->Flush();
+                        return result;
+                    }
                 }
                 swap_chain->Present(1);
                 ++result.frames_rendered;

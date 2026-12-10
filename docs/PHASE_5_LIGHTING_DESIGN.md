@@ -64,9 +64,8 @@ impact. Unsupported maps are not silently sampled as if they were present.
   integrations; retain the small fixture for sandbox lifecycle tests.
 - Build and run the headless suite with rendering disabled, then Debug and
   Release renderer builds and bounded D3D12/Vulkan tests.
-- Record pixel-level readback as a follow-up if it can be implemented without
-  brittle screenshot comparison; successful draw submission alone is not a
-  visual correctness assertion.
+- Use deterministic synthetic-scene readback assertions for direct-light and
+  shadow response on D3D12/Vulkan; do not rely on exact screenshot matching.
 
 ## Implementation and verification status
 
@@ -82,7 +81,7 @@ frame because Diligent dynamic-buffer contents are frame-scoped.
 
 The bird and katana import/CPU tests and bounded D3D12/Vulkan render and
 benchmark integrations cover the base-color and metallic-roughness material
-resources. GPU assertions cover draw submission and resource startup; they do
-not prove pixel-level lighting or shadow correctness. Normal/occlusion/emissive
-maps, punctual glTF lights, multiple lights, and alpha blending remain
-unsupported.
+resources. Synthetic pixel tests also verify directional-light response and
+that shadows darken receiver pixels on both backends. Pixel-level assertions
+for the imported assets remain open. Normal/occlusion/emissive maps, punctual
+glTF lights, multiple lights, and alpha blending remain unsupported.

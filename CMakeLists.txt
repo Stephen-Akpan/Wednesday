@@ -156,6 +156,14 @@ if(WEDNESDAY_BUILD_RENDERER)
         wednesday_renderer)
     target_compile_features(wednesday_renderer_sandbox PRIVATE cxx_std_20)
     set_target_properties(wednesday_renderer_sandbox PROPERTIES CXX_EXTENSIONS OFF)
+
+    add_executable(wednesday_renderer_validation tests/RendererValidationTests.cpp)
+    target_link_libraries(wednesday_renderer_validation PRIVATE
+        wednesday_core
+        wednesday_math
+        wednesday_renderer)
+    target_compile_features(wednesday_renderer_validation PRIVATE cxx_std_20)
+    set_target_properties(wednesday_renderer_validation PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
 if(MSVC)
@@ -164,6 +172,7 @@ if(MSVC)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
         target_compile_options(wednesday_renderer_sandbox PRIVATE /W4 /permissive-)
+        target_compile_options(wednesday_renderer_validation PRIVATE /W4 /permissive-)
     endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -171,6 +180,7 @@ else()
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(wednesday_renderer_sandbox PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(wednesday_renderer_validation PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -311,6 +321,31 @@ if(BUILD_TESTING)
                     PASS_REGULAR_EXPRESSION "Indexed draws: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
+            add_test(
+                NAME wednesday-readback-${backend}-integration
+                COMMAND wednesday render
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    --backend ${backend}
+                    --frames 1
+                    --workers 1
+                    --readback)
+            set_tests_properties(
+                wednesday-readback-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;readback;${backend}"
+                    PASS_REGULAR_EXPRESSION "pixels differing from top-left: [1-9][0-9]*"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-pixel-validation-${backend}-integration
+                COMMAND wednesday_renderer_validation ${backend})
+            set_tests_properties(
+                wednesday-pixel-validation-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;readback;lighting;materials;${backend}"
+                    PASS_REGULAR_EXPRESSION "Renderer pixel validation passed"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 180)
         endforeach()
     endif()
 endif()

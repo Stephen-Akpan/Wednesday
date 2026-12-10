@@ -11,10 +11,13 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <climits>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -46,7 +49,7 @@ namespace
             << "  wednesday import <asset.gltf|asset.glb> [--workers N|auto]\n"
             << "  wednesday render [asset.gltf|asset.glb] --backend d3d12|vulkan "
             << "[--frames N] [--workers N|auto] [--resize-after N --resize-to WIDTHxHEIGHT] "
-            << "[--benchmark [--warmup-frames N]]\n"
+            << "[--benchmark [--warmup-frames N]] [--readback]\n"
             << "  wednesday validate <project.wproj.json|scene.wscene.json>\n"
             << "  wednesday inspect <project.wproj.json|scene.wscene.json>\n";
     }
@@ -350,6 +353,7 @@ namespace
         bool resize_to_seen = false;
         bool benchmark_seen = false;
         bool benchmark_warmup_seen = false;
+        bool readback_seen = false;
         std::size_t resize_after_frame = 0;
         std::size_t benchmark_warmup_frames = 10;
         std::uint32_t resize_width = 0;
@@ -405,6 +409,11 @@ namespace
             {
                 benchmark_seen = true;
             }
+            else if (argument == "--readback" && !readback_seen)
+            {
+                options.capture_final_frame = true;
+                readback_seen = true;
+            }
             else if (argument == "--warmup-frames" && !benchmark_warmup_seen &&
                 index + 1 < argc &&
                 parse_nonnegative_count(argv[index + 1], benchmark_warmup_frames))
@@ -417,7 +426,8 @@ namespace
                 std::cerr << "Invalid render option; use --backend d3d12|vulkan "
                     << "with optional --frames N, --workers N|auto, and the paired "
                     << "--resize-after N --resize-to WIDTHxHEIGHT options; benchmarking "
-                    << "uses --benchmark and optionally --warmup-frames N.\n";
+                    << "uses --benchmark and optionally --warmup-frames N; --readback "
+                    << "captures the final RGBA8 sRGB frame for inspection.\n";
                 return usage_error;
             }
         }
@@ -533,6 +543,31 @@ namespace
         }
         if (options.resize_probe)
             std::cout << "Resize observed: " << (result.resize_observed ? "yes" : "no") << '\n';
+        if (result.captured_frame)
+        {
+            const Wesd::rendering::RendererFrameCapture& capture = *result.captured_frame;
+            const std::size_t pixel_count =
+                static_cast<std::size_t>(capture.width) * capture.height;
+            const std::array<std::uint8_t, 4> background{
+                capture.rgba8_srgb[0], capture.rgba8_srgb[1],
+                capture.rgba8_srgb[2], capture.rgba8_srgb[3]};
+            std::size_t pixels_different_from_corner = 0;
+            for (std::size_t pixel = 0; pixel < pixel_count; ++pixel)
+            {
+                const std::size_t offset = pixel * 4;
+                const int red_delta = std::abs(
+                    static_cast<int>(capture.rgba8_srgb[offset]) - background[0]);
+                const int green_delta = std::abs(
+                    static_cast<int>(capture.rgba8_srgb[offset + 1]) - background[1]);
+                const int blue_delta = std::abs(
+                    static_cast<int>(capture.rgba8_srgb[offset + 2]) - background[2]);
+                if (std::max({red_delta, green_delta, blue_delta}) > 2)
+                    ++pixels_different_from_corner;
+            }
+            std::cout << "Readback: " << capture.width << 'x' << capture.height
+                << " RGBA8 sRGB; pixels differing from top-left: "
+                << pixels_different_from_corner << '\n';
+        }
         if (imported)
             std::cout << "Asset: " << asset_path.string() << '\n';
         for (const std::string& warning : result.warnings)

@@ -29,8 +29,9 @@ Texture resource creation and binding remain scoped to one renderer run.
 - Register a headless CTest import check for the katana fixture.
 - Render and benchmark it in bounded D3D12/Vulkan integrations; retain the
   bird integration for the larger decoded image and vertex workload.
-- Run headless and renderer-enabled Debug/Release tests. GPU draw submission
-  is not a substitute for the still-pending pixel readback check.
+- Run headless and renderer-enabled Debug/Release tests. Synthetic GPU
+  readback checks validate base-color and metallic/roughness response on both
+  backends; the katana's exact appearance remains unchecked pixel-by-pixel.
 
 ## Implementation status
 
@@ -42,5 +43,7 @@ and occlusion slots remain explicit importer warnings.
 
 The katana is covered by importer/preparation tests and bounded D3D12/Vulkan
 render and benchmark CTests. Debug and Release renderer suites and the
-renderer-disabled Debug suite pass. These checks confirm import, resource
-creation, and draw submission; pixel-level readback remains future work.
+renderer-disabled Debug suite pass. Synthetic GPU tests additionally verify
+visible base-color texture and metallic/roughness-map response on both
+backends. A pixel-level assertion against the katana's specific appearance
+remains future work.

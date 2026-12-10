@@ -30,7 +30,8 @@ and its games is not a goal.
   supports metallic/roughness factors, ambient plus one directional light,
   and a directional shadow map.
 - **CLI and tests:** headless build and test commands, asset import and scene
-  inspection tools, plus opt-in, bounded GPU integration tests.
+  inspection tools, plus opt-in, bounded GPU integration tests with
+  deterministic material/lighting pixel checks on D3D12 and Vulkan.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
   instance counts, CPU preparation/submission time, and scene upload payloads.
 
@@ -42,10 +43,13 @@ Normal, occlusion, and emissive maps, punctual glTF lights, multiple lights,
 alpha blending, animation, skinning, and editor features remain unsupported.
 The katana fixture exercises seven primitives and base-color/metallic-
 roughness texture uploads on both backends; its normal map is explicitly
-reported as unsupported. GPU tests verify resource creation and draw
-submission, not pixel-level shading correctness. See the [Phase 5 renderer
+reported as unsupported. A synthetic GPU fixture verifies base-color,
+metallic/roughness, direct-light, and shadow pixel responses; the katana's
+exact appearance is not yet asserted pixel-by-pixel. Use `--readback` for a
+bounded final-frame pixel summary. See the [Phase 5 renderer
 plan](docs/PHASE_5_PLAN.md), [lighting design](docs/PHASE_5_LIGHTING_DESIGN.md),
-and [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md) for current scope.
+the [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), and the
+[readback design](docs/PHASE_5_READBACK_DESIGN.md) for current scope.
 
 The katana test asset is “Damascus Steel Katana” by AtaTan, from
 [Sketchfab](https://sketchfab.com/3d-models/damascus-steel-katana-8a5a61d8876d4e85b6b776af2565da88),
@@ -136,6 +140,18 @@ Record the asset, backend, build configuration, and GPU/driver alongside results
 when comparing runs. The small test fixture validates the output format, not a
 performance baseline.
 
+Capture a final frame for a quick CLI-level pixel check:
+
+```powershell
+C:\wednesday-render-build\Debug\wednesday.exe render `
+  .\tests\fixtures\static_two_primitives.gltf `
+  --backend d3d12 --frames 1 --workers 1 --readback
+```
+
+The readback path is opt-in and reports the number of pixels differing from
+the top-left background sample. The dedicated GPU validation CTests perform
+stronger, controlled checks for material, lighting, and shadow responses.
+
 ## Design and roadmap
 
 The renderer is optional: the engine core and ordinary test suite do not
@@ -153,13 +169,15 @@ Detailed decisions, scope, and verification notes:
 - [Phase 4 plan](docs/PHASE_4_PLAN.md) and
   [Phase 4 implementation design](docs/PHASE_4_IMPLEMENTATION_DESIGN.md)
 - [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
-  [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md)
+  [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md),
+  [PBR texture design](docs/PHASE_5_PBR_TEXTURE_DESIGN.md), and
+  [readback design](docs/PHASE_5_READBACK_DESIGN.md)
 
 Recent Windows x64 verification includes Debug and Release builds, the
 renderer-disabled headless configuration, and the complete CTest suite,
-including bounded D3D12/Vulkan render, benchmark, and sandbox tests. GPU tests
-verify asset loading, main/shadow draw submission, resize, and clean shutdown;
-they do not yet check rendered pixels or establish performance baselines. The
+including bounded D3D12/Vulkan render, benchmark, sandbox, readback, and
+synthetic material/lighting pixel tests. GPU tests check asset loading,
+material response, directional lighting, shadows, resize, and shutdown. The
 opt-in benchmark reports measurements but no representative performance
 baseline has been collected. Manual interactive input checks also remain to be
 done.
