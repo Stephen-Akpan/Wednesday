@@ -26,15 +26,20 @@ and its games is not a goal.
   supports glTF sampler settings and alpha masking, instances repeated
   references to the same primitive, and batches compatible same-material
   primitives that share a node-instance sequence.
+- **Initial lighting:** glTF metallic/roughness factors and packed G/B texture
+  channels are shaded with a Cook-Torrance/GGX direct-light model and up to
+  four directional lights. Base-color images are sampled as sRGB; packed
+  material data is sampled linearly. Environment reflections, normal maps,
+  shadows, and alpha blending remain unsupported.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
   instance counts, CPU preparation/submission time, and scene upload payloads.
 
-The renderer currently uses an **unlit base-color** material path. Metallic-
-roughness lighting, alpha blending, animation, skinning, shadows, and editor
-features are not implemented. See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md)
-for scope and remaining work.
+The initial lighting path supports direct directional-light specular and
+diffuse response; environment-map reflections, normal maps, alpha blending,
+animation, skinning, shadows, and editor features remain unsupported. See the
+[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining work.
 
 ## Build and test
 
@@ -106,14 +111,14 @@ GLFW events are translated into the engine input API before the controls read
 input state.
 
 Build and run the `TestApp` target to exercise the rewritten engine with the
-included spinning bird model:
+included spinning Katana model and directional lights:
 
 ```powershell
 C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
 ```
 
 Use `--backend vulkan` to select Vulkan, or `--frames 30` for a bounded run.
-The bird rotates around its vertical axis while the arrow keys orbit the view.
+The Katana rotates around its vertical axis while the arrow keys orbit the view.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

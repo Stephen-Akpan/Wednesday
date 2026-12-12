@@ -983,13 +983,6 @@ namespace Wesd::assets
             material.alpha_cutoff = static_cast<float>(p_source.alphaCutoff);
             material.double_sided = p_source.doubleSided;
             require_finite(p_source.alphaCutoff, p_key, "material alpha cutoff");
-            if (p_source.pbrMetallicRoughness.baseColorTexture.texCoord != 0)
-            {
-                throw import_error(
-                    AssetErrorCode::UnsupportedFeature, p_key, "materials",
-                    "base-color textures using TEXCOORD sets other than zero are not supported");
-            }
-
             if (p_source.alphaMode == "MASK")
                 material.alpha_mode = CpuMaterial::AlphaMode::Mask;
             else if (p_source.alphaMode == "BLEND")
@@ -1001,52 +994,73 @@ namespace Wesd::assets
                     "material uses an unknown alpha mode");
             }
 
-            const int texture_index =
-                p_source.pbrMetallicRoughness.baseColorTexture.index;
-            if (texture_index >= 0)
+            const auto import_material_texture =
+                [&](int p_texture_index, int p_tex_coord,
+                    std::optional<std::size_t>& r_image,
+                    CpuTextureSampler& r_sampler, const char* p_slot)
             {
-                if (static_cast<std::size_t>(texture_index) >= p_model.textures.size())
+                if (p_tex_coord != 0)
+                {
+                    throw import_error(
+                        AssetErrorCode::UnsupportedFeature, p_key, "materials",
+                        std::string(p_slot) +
+                            " textures using TEXCOORD sets other than zero are not supported");
+                }
+                if (p_texture_index == -1)
+                    return;
+                if (p_texture_index < 0 ||
+                    static_cast<std::size_t>(p_texture_index) >= p_model.textures.size())
                 {
                     throw import_error(
                         AssetErrorCode::MalformedAsset, p_key, "materials",
-                        "material references a texture outside the texture array");
+                        std::string(p_slot) + " texture index is outside the texture array");
                 }
                 const tinygltf::Texture& texture =
-                    p_model.textures[static_cast<std::size_t>(texture_index)];
+                    p_model.textures[static_cast<std::size_t>(p_texture_index)];
                 const int image_index = texture.source;
                 if (image_index < 0 ||
                     static_cast<std::size_t>(image_index) >= p_model.images.size())
                 {
                     throw import_error(
                         AssetErrorCode::UnsupportedFeature, p_key, "materials",
-                        "base-color texture does not resolve to a core glTF image");
+                        std::string(p_slot) +
+                            " texture does not resolve to a core glTF image");
                 }
-                material.base_color_image = static_cast<std::size_t>(image_index);
+                r_image = static_cast<std::size_t>(image_index);
                 if (texture.sampler >= 0)
                 {
                     if (static_cast<std::size_t>(texture.sampler) >= p_model.samplers.size())
                     {
                         throw import_error(
                             AssetErrorCode::MalformedAsset, p_key, "materials",
-                            "base-color texture references a sampler outside the sampler array");
+                            std::string(p_slot) +
+                                " texture references a sampler outside the sampler array");
                     }
-                    material.base_color_sampler = import_sampler(
+                    r_sampler = import_sampler(
                         p_model.samplers[static_cast<std::size_t>(texture.sampler)], p_key);
                 }
                 else if (texture.sampler != -1)
                 {
                     throw import_error(AssetErrorCode::MalformedAsset, p_key, "materials",
-                                       "base-color texture has an invalid sampler index");
+                                       std::string(p_slot) + " texture has an invalid sampler index");
                 }
-            }
-            if (p_source.pbrMetallicRoughness.metallicRoughnessTexture.index >= 0 ||
-                p_source.normalTexture.index >= 0 ||
+            };
+            import_material_texture(
+                p_source.pbrMetallicRoughness.baseColorTexture.index,
+                p_source.pbrMetallicRoughness.baseColorTexture.texCoord,
+                material.base_color_image, material.base_color_sampler, "base-color");
+            import_material_texture(
+                p_source.pbrMetallicRoughness.metallicRoughnessTexture.index,
+                p_source.pbrMetallicRoughness.metallicRoughnessTexture.texCoord,
+                material.metallic_roughness_image, material.metallic_roughness_sampler,
+                "metallic-roughness");
+            if (p_source.normalTexture.index >= 0 ||
                 p_source.occlusionTexture.index >= 0 ||
                 p_source.emissiveTexture.index >= 0)
             {
                 r_warnings.push_back(
                     "material '" + p_source.name +
-                    "' has texture slots outside the imported base-color texture subset");
+                    "' uses normal, occlusion, or emissive textures which are not rendered");
             }
             return material;
         }
@@ -1054,7 +1068,7 @@ namespace Wesd::assets
 
     std::string GltfStaticSceneImporter::identifier() const
     {
-        return "tinygltf-2.8.10-static-v2";
+        return "tinygltf-2.8.10-static-v3";
     }
 
     CpuStaticScene GltfStaticSceneImporter::import(

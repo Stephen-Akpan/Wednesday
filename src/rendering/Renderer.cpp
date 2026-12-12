@@ -182,15 +182,20 @@ struct VSInput
 {
     float3 Position : ATTRIB0;
     float2 TexCoord : ATTRIB1;
-    float4 TransformX : ATTRIB2;
-    float4 TransformY : ATTRIB3;
-    float4 TransformZ : ATTRIB4;
+    float3 Normal : ATTRIB2;
+    float4 TransformX : ATTRIB3;
+    float4 TransformY : ATTRIB4;
+    float4 TransformZ : ATTRIB5;
+    float3 NormalTransformX : ATTRIB6;
+    float3 NormalTransformY : ATTRIB7;
+    float3 NormalTransformZ : ATTRIB8;
 };
 
 struct PSInput
 {
     float4 Position : SV_POSITION;
     float2 TexCoord : TEX_COORD;
+    float3 Normal : NORMAL;
 };
 
 void main(in VSInput Input, out PSInput Output)
@@ -200,6 +205,9 @@ void main(in VSInput Input, out PSInput Output)
                              dot(Position, Input.TransformY),
                              dot(Position, Input.TransformZ), 1.0);
     Output.TexCoord = Input.TexCoord;
+    Output.Normal = float3(dot(Input.Normal, Input.NormalTransformX),
+                           dot(Input.Normal, Input.NormalTransformY),
+                           dot(Input.Normal, Input.NormalTransformZ));
 }
 )";
             constexpr char pixel_source[] = R"(
@@ -207,6 +215,7 @@ struct PSInput
 {
     float4 Position : SV_POSITION;
     float2 TexCoord : TEX_COORD;
+    float3 Normal : NORMAL;
 };
 
 struct PSOutput
@@ -216,21 +225,79 @@ struct PSOutput
 
 Texture2D BaseColorTexture;
 SamplerState BaseColorSampler;
+Texture2D MetallicRoughnessTexture;
+SamplerState MetallicRoughnessSampler;
 
 cbuffer MaterialConstants
 {
     float4 BaseColorFactor;
     float AlphaCutoff;
     uint AlphaMode;
-    float2 MaterialPadding;
+    float MetallicFactor;
+    float RoughnessFactor;
+};
+
+struct DirectionalLight
+{
+    float4 Direction;
+    float4 ColorIntensity;
+};
+
+cbuffer LightingConstants
+{
+    float4 ViewDirection;
+    uint DirectionalLightCount;
+    float3 LightingPadding;
+    DirectionalLight DirectionalLights[4];
 };
 
 void main(in PSInput Input, out PSOutput Output)
 {
-    float4 Color = BaseColorTexture.Sample(BaseColorSampler, Input.TexCoord) * BaseColorFactor;
-    if (AlphaMode == 1 && Color.a < AlphaCutoff)
+    float4 BaseColor = BaseColorTexture.Sample(BaseColorSampler, Input.TexCoord) * BaseColorFactor;
+    if (AlphaMode == 1 && BaseColor.a < AlphaCutoff)
         discard;
-    Output.Color = Color;
+
+    const float Pi = 3.14159265359;
+    float3 Normal = normalize(Input.Normal);
+    float3 View = normalize(ViewDirection.xyz);
+    float4 MetallicRoughness =
+        MetallicRoughnessTexture.Sample(MetallicRoughnessSampler, Input.TexCoord);
+    float Metallic = saturate(MetallicFactor * MetallicRoughness.b);
+    float Roughness = clamp(RoughnessFactor * MetallicRoughness.g, 0.045, 1.0);
+    float3 F0 = lerp(0.04.xxx, BaseColor.rgb, Metallic);
+    float3 DirectLighting = 0.0.xxx;
+
+    for (uint LightIndex = 0; LightIndex < DirectionalLightCount; ++LightIndex)
+    {
+        float3 Light = normalize(-DirectionalLights[LightIndex].Direction.xyz);
+        float3 HalfVector = normalize(View + Light);
+        float NdotL = saturate(dot(Normal, Light));
+        float NdotV = max(saturate(dot(Normal, View)), 0.001);
+        float NdotH = saturate(dot(Normal, HalfVector));
+        float VdotH = saturate(dot(View, HalfVector));
+        float Alpha = Roughness * Roughness;
+        float AlphaSquared = Alpha * Alpha;
+        float Denominator = NdotH * NdotH * (AlphaSquared - 1.0) + 1.0;
+        float Distribution = AlphaSquared /
+            max(Pi * Denominator * Denominator, 0.000001);
+        float GeometryK = (Roughness + 1.0) * (Roughness + 1.0) / 8.0;
+        float GeometryView = NdotV / max(NdotV * (1.0 - GeometryK) + GeometryK, 0.000001);
+        float GeometryLight = NdotL /
+            max(NdotL * (1.0 - GeometryK) + GeometryK, 0.000001);
+        float3 Fresnel = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+        float3 Specular = Distribution * GeometryView * GeometryLight * Fresnel /
+            max(4.0 * NdotV * NdotL, 0.0001);
+        float3 DiffuseWeight = (1.0 - Fresnel) * (1.0 - Metallic);
+        float3 Radiance = DirectionalLights[LightIndex].ColorIntensity.rgb *
+            DirectionalLights[LightIndex].ColorIntensity.a;
+        DirectLighting +=
+            (DiffuseWeight * BaseColor.rgb / Pi + Specular) * Radiance * NdotL;
+    }
+
+    float3 Ambient = BaseColor.rgb * (1.0 - Metallic) * 0.025;
+    float3 LinearColor = max(DirectLighting + Ambient, 0.0.xxx);
+    float3 ToneMapped = LinearColor / (LinearColor + 1.0.xxx);
+    Output.Color = float4(pow(ToneMapped, 1.0 / 2.2), BaseColor.a);
 }
 )";
 
@@ -263,10 +330,14 @@ void main(in PSInput Input, out PSOutput Output)
             Diligent::LayoutElement layout[] = {
                 {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False},
                 {1, 0, 2, Diligent::VT_FLOAT32, Diligent::False},
-                {2, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
+                {2, 0, 3, Diligent::VT_FLOAT32, Diligent::False},
                 {3, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
-                {4, 1, 4, Diligent::VT_FLOAT32, Diligent::False}};
-            for (std::size_t index = 2; index < std::size(layout); ++index)
+                {4, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
+                {5, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
+                {6, 1, 3, Diligent::VT_FLOAT32, Diligent::False},
+                {7, 1, 3, Diligent::VT_FLOAT32, Diligent::False},
+                {8, 1, 3, Diligent::VT_FLOAT32, Diligent::False}};
+            for (std::size_t index = 3; index < std::size(layout); ++index)
             {
                 layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
                 layout[index].InstanceDataStepRate = 1;
@@ -324,30 +395,82 @@ void main(in PSInput Input, out PSOutput Output)
             std::array<float, 4> base_color{1.0f, 1.0f, 1.0f, 1.0f};
             float alpha_cutoff = 0.5f;
             std::uint32_t alpha_mode = 0;
-            std::array<float, 2> padding{};
+            float metallic_factor = 1.0f;
+            float roughness_factor = 1.0f;
         };
         static_assert(sizeof(MaterialConstants) == 32);
+
+        struct alignas(16) GpuDirectionalLight
+        {
+            std::array<float, 4> direction{};
+            std::array<float, 4> color_intensity{};
+        };
+        static_assert(sizeof(GpuDirectionalLight) == 32);
+
+        struct alignas(16) LightingConstants
+        {
+            std::array<float, 4> view_direction{};
+            std::uint32_t directional_light_count = 0;
+            std::array<std::uint32_t, 3> padding{};
+            std::array<GpuDirectionalLight, max_directional_lights> directional_lights{};
+        };
+        static_assert(sizeof(LightingConstants) == 160);
 
         struct MaterialGpuResources
         {
             Diligent::RefCntAutoPtr<Diligent::IBuffer> constants;
             Diligent::RefCntAutoPtr<Diligent::ISampler> sampler;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> metallic_roughness_sampler;
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> binding;
         };
 
         struct SceneGpuResources
         {
             Diligent::RefCntAutoPtr<Diligent::ITexture> white_texture;
-            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> images;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> base_color_images;
+            std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> data_images;
+            Diligent::RefCntAutoPtr<Diligent::IBuffer> lighting_constants;
             std::vector<MaterialGpuResources> materials;
             MaterialGpuResources default_material;
         };
 
-        bool create_srgb_texture(Diligent::IRenderDevice* p_device,
-                                 const assets::CpuImage& p_image, const char* p_name,
-                                 Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
-                                 std::uint64_t& r_upload_bytes,
-                                 std::string& r_diagnostic)
+        bool make_lighting_constants(const std::vector<DirectionalLight>& p_lights,
+                                     const RenderView& p_view,
+                                     LightingConstants& r_constants,
+                                     std::string& r_diagnostic)
+        {
+            const RenderSceneValidation validation = validate_directional_lights(p_lights);
+            if (!validation.succeeded())
+            {
+                r_diagnostic = validation.diagnostic;
+                return false;
+            }
+
+            const float cos_pitch = std::cos(p_view.pitch_radians);
+            const math::Vector3 view_direction{cos_pitch * std::sin(p_view.yaw_radians),
+                                               std::sin(p_view.pitch_radians),
+                                               cos_pitch * std::cos(p_view.yaw_radians)};
+            r_constants = {};
+            r_constants.view_direction = {view_direction.x, view_direction.y,
+                                           view_direction.z, 0.0f};
+            r_constants.directional_light_count =
+                static_cast<std::uint32_t>(p_lights.size());
+            for (std::size_t index = 0; index < p_lights.size(); ++index)
+            {
+                const DirectionalLight& source = p_lights[index];
+                const math::Vector3 direction = source.direction.normalized();
+                GpuDirectionalLight& destination = r_constants.directional_lights[index];
+                destination.direction = {direction.x, direction.y, direction.z, 0.0f};
+                destination.color_intensity = {source.color.x, source.color.y, source.color.z,
+                                               source.intensity};
+            }
+            return true;
+        }
+
+        bool create_texture(Diligent::IRenderDevice* p_device,
+                            const assets::CpuImage& p_image, const char* p_name, bool p_srgb,
+                            Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
+                            std::uint64_t& r_upload_bytes, std::string& r_diagnostic)
         {
             const std::uint64_t pixel_count =
                 static_cast<std::uint64_t>(p_image.width) * p_image.height;
@@ -395,7 +518,8 @@ void main(in PSInput Input, out PSOutput Output)
             description.Width = p_image.width;
             description.Height = p_image.height;
             description.MipLevels = 1;
-            description.Format = Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB;
+            description.Format = p_srgb ? Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB
+                                         : Diligent::TEX_FORMAT_RGBA8_UNORM;
             description.BindFlags = Diligent::BIND_SHADER_RESOURCE;
             description.Usage = Diligent::USAGE_IMMUTABLE;
             Diligent::TextureSubResData subresource{
@@ -461,29 +585,47 @@ void main(in PSInput Input, out PSOutput Output)
 
         bool create_material_gpu_resources(
             Diligent::IRenderDevice* p_device, Diligent::IPipelineState* p_pipeline,
-            Diligent::ITextureView* p_texture_view,
-            const assets::CpuTextureSampler& p_sampler_description,
-            const assets::CpuMaterial* p_material, MaterialGpuResources& r_resources,
-            std::string& r_diagnostic)
+            Diligent::ITextureView* p_base_color_view,
+            const assets::CpuTextureSampler& p_base_color_sampler,
+            Diligent::ITextureView* p_metallic_roughness_view,
+            const assets::CpuTextureSampler& p_metallic_roughness_sampler,
+            Diligent::IBuffer* p_lighting_constants, const assets::CpuMaterial* p_material,
+            MaterialGpuResources& r_resources, std::string& r_diagnostic)
         {
-            Diligent::SamplerDesc sampler_description;
-            if (!configure_sampler(p_sampler_description, sampler_description))
+            const auto create_sampler =
+                [&](const assets::CpuTextureSampler& p_description,
+                    Diligent::RefCntAutoPtr<Diligent::ISampler>& r_sampler,
+                    const char* p_sampler_name)
             {
-                r_diagnostic = "Material has an invalid base-color sampler.";
+                Diligent::SamplerDesc description;
+                if (!configure_sampler(p_description, description))
+                {
+                    r_diagnostic = std::string("Material has an invalid ") + p_sampler_name +
+                                   " sampler.";
+                    return false;
+                }
+                p_device->CreateSampler(description, &r_sampler);
+                if (!r_sampler)
+                {
+                    r_diagnostic = std::string("DiligentCore failed to create the ") +
+                                   p_sampler_name + " sampler.";
+                    return false;
+                }
+                return true;
+            };
+            if (!create_sampler(p_base_color_sampler, r_resources.sampler, "base-color") ||
+                !create_sampler(p_metallic_roughness_sampler,
+                                r_resources.metallic_roughness_sampler,
+                                "metallic-roughness"))
                 return false;
-            }
-            p_device->CreateSampler(sampler_description, &r_resources.sampler);
-            if (!r_resources.sampler)
-            {
-                r_diagnostic = "DiligentCore failed to create a material sampler.";
-                return false;
-            }
 
             MaterialConstants constants;
             if (p_material != nullptr)
             {
                 constants.base_color = p_material->base_color;
                 constants.alpha_cutoff = p_material->alpha_cutoff;
+                constants.metallic_factor = p_material->metallic;
+                constants.roughness_factor = p_material->roughness;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:
@@ -519,15 +661,30 @@ void main(in PSInput Input, out PSOutput Output)
             auto* constants_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "MaterialConstants");
+            auto* metallic_roughness_texture_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "MetallicRoughnessTexture");
+            auto* metallic_roughness_sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "MetallicRoughnessSampler");
+            auto* lighting_constants_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "LightingConstants");
             if (texture_variable == nullptr || sampler_variable == nullptr ||
-                constants_variable == nullptr || p_texture_view == nullptr)
+                constants_variable == nullptr || metallic_roughness_texture_variable == nullptr ||
+                metallic_roughness_sampler_variable == nullptr ||
+                lighting_constants_variable == nullptr || p_base_color_view == nullptr ||
+                p_metallic_roughness_view == nullptr || p_lighting_constants == nullptr)
             {
                 r_diagnostic = "Material shader resources do not match the scene pipeline layout.";
                 return false;
             }
-            texture_variable->Set(p_texture_view);
+            texture_variable->Set(p_base_color_view);
             sampler_variable->Set(r_resources.sampler);
+            metallic_roughness_texture_variable->Set(p_metallic_roughness_view);
+            metallic_roughness_sampler_variable->Set(r_resources.metallic_roughness_sampler);
             constants_variable->Set(r_resources.constants);
+            lighting_constants_variable->Set(p_lighting_constants);
             return true;
         }
 
@@ -539,10 +696,12 @@ void main(in PSInput Input, out PSOutput Output)
                                         std::uint64_t& r_texture_upload_bytes,
                                         std::string& r_diagnostic)
         {
-            r_resources.images.resize(p_scene.images.size());
+            r_resources.base_color_images.resize(p_scene.images.size());
+            r_resources.data_images.resize(p_scene.images.size());
             r_resources.materials.resize(p_scene.materials.size());
             std::vector<bool> used_materials(p_scene.materials.size(), false);
-            std::vector<bool> used_images(p_scene.images.size(), false);
+            std::vector<bool> used_base_color_images(p_scene.images.size(), false);
+            std::vector<bool> used_data_images(p_scene.images.size(), false);
             for (const RenderBatch& batch : p_render_data.batches)
             {
                 if (!batch.material_index)
@@ -553,16 +712,40 @@ void main(in PSInput Input, out PSOutput Output)
                     return false;
                 }
                 used_materials[*batch.material_index] = true;
-                const auto image_index = p_scene.materials[*batch.material_index].base_color_image;
-                if (image_index)
+                const assets::CpuMaterial& material =
+                    p_scene.materials[*batch.material_index];
+                if (material.base_color_image)
                 {
-                    if (*image_index >= p_scene.images.size())
+                    if (*material.base_color_image >= p_scene.images.size())
                     {
                         r_diagnostic = "Material references an invalid base-color image.";
                         return false;
                     }
-                    used_images[*image_index] = true;
+                    used_base_color_images[*material.base_color_image] = true;
                 }
+                if (material.metallic_roughness_image)
+                {
+                    if (*material.metallic_roughness_image >= p_scene.images.size())
+                    {
+                        r_diagnostic =
+                            "Material references an invalid metallic-roughness image.";
+                        return false;
+                    }
+                    used_data_images[*material.metallic_roughness_image] = true;
+                }
+            }
+
+            Diligent::BufferDesc lighting_description;
+            lighting_description.Name = "Wednesday scene lighting constants";
+            lighting_description.Size = sizeof(LightingConstants);
+            lighting_description.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
+            lighting_description.Usage = Diligent::USAGE_DYNAMIC;
+            lighting_description.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
+            p_device->CreateBuffer(lighting_description, nullptr, &r_resources.lighting_constants);
+            if (!r_resources.lighting_constants)
+            {
+                r_diagnostic = "DiligentCore failed to create scene lighting constants.";
+                return false;
             }
 
             const std::array<std::uint8_t, 4> white_pixel{255, 255, 255, 255};
@@ -571,21 +754,28 @@ void main(in PSInput Input, out PSOutput Output)
             white_image.height = 1;
             white_image.channels = 4;
             white_image.pixels.assign(white_pixel.begin(), white_pixel.end());
-            if (!create_srgb_texture(p_device, white_image, "Wednesday white texture",
-                                     r_resources.white_texture, r_texture_upload_bytes,
-                                     r_diagnostic))
+            if (!create_texture(p_device, white_image, "Wednesday white texture", true,
+                                r_resources.white_texture, r_texture_upload_bytes, r_diagnostic))
             {
                 return false;
             }
             for (std::size_t image_index = 0; image_index < p_scene.images.size(); ++image_index)
             {
-                if (used_images[image_index] &&
-                    !create_srgb_texture(p_device, p_scene.images[image_index],
-                                         p_scene.images[image_index].name.empty()
-                                             ? "Wednesday scene texture"
-                                             : p_scene.images[image_index].name.c_str(),
-                                         r_resources.images[image_index], r_texture_upload_bytes,
-                                         r_diagnostic))
+                const char* const image_name =
+                    p_scene.images[image_index].name.empty()
+                        ? "Wednesday scene texture"
+                        : p_scene.images[image_index].name.c_str();
+                if (used_base_color_images[image_index] &&
+                    !create_texture(p_device, p_scene.images[image_index], image_name, true,
+                                    r_resources.base_color_images[image_index],
+                                    r_texture_upload_bytes, r_diagnostic))
+                {
+                    return false;
+                }
+                if (used_data_images[image_index] &&
+                    !create_texture(p_device, p_scene.images[image_index], image_name, false,
+                                    r_resources.data_images[image_index],
+                                    r_texture_upload_bytes, r_diagnostic))
                 {
                     return false;
                 }
@@ -597,17 +787,28 @@ void main(in PSInput Input, out PSOutput Output)
                 if (!used_materials[material_index])
                     continue;
                 const assets::CpuMaterial& material = p_scene.materials[material_index];
-                Diligent::ITextureView* texture_view =
+                Diligent::ITextureView* base_color_view =
                     r_resources.white_texture->GetDefaultView(
                         Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 if (material.base_color_image)
                 {
-                    texture_view = r_resources.images[*material.base_color_image]
-                                       ->GetDefaultView(
-                                           Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                    base_color_view =
+                        r_resources.base_color_images[*material.base_color_image]
+                            ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                }
+                Diligent::ITextureView* metallic_roughness_view =
+                    r_resources.white_texture->GetDefaultView(
+                        Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                if (material.metallic_roughness_image)
+                {
+                    metallic_roughness_view =
+                        r_resources.data_images[*material.metallic_roughness_image]
+                            ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 }
                 if (!create_material_gpu_resources(
-                        p_device, p_pipeline, texture_view, material.base_color_sampler, &material,
+                        p_device, p_pipeline, base_color_view, material.base_color_sampler,
+                        metallic_roughness_view, material.metallic_roughness_sampler,
+                        r_resources.lighting_constants, &material,
                         r_resources.materials[material_index], r_diagnostic))
                 {
                     return false;
@@ -618,7 +819,10 @@ void main(in PSInput Input, out PSOutput Output)
             return create_material_gpu_resources(
                 p_device, p_pipeline,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
-                default_sampler, nullptr, r_resources.default_material, r_diagnostic);
+                default_sampler,
+                r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
+                default_sampler, r_resources.lighting_constants, nullptr,
+                r_resources.default_material, r_diagnostic);
         }
 
         bool create_dynamic_instance_buffer(
@@ -663,6 +867,28 @@ void main(in PSInput Input, out PSOutput Output)
             return true;
         }
 
+        bool update_lighting_constants(Diligent::IDeviceContext* p_context,
+                                       Diligent::IBuffer* p_buffer,
+                                       const LightingConstants& p_constants,
+                                       std::string& r_diagnostic)
+        {
+            if (p_context == nullptr || p_buffer == nullptr)
+            {
+                r_diagnostic = "Scene lighting buffer is unavailable for update.";
+                return false;
+            }
+            Diligent::MapHelper<LightingConstants> mapped{
+                p_context, p_buffer, Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD};
+            LightingConstants* destination = mapped;
+            if (destination == nullptr)
+            {
+                r_diagnostic = "DiligentCore failed to map scene lighting constants.";
+                return false;
+            }
+            *destination = p_constants;
+            return true;
+        }
+
         RendererResult run_frames(const ClearFrameOptions& p_options,
                                   const assets::CpuStaticScene* p_scene,
                                   assets::CpuStaticScene* p_mutable_scene,
@@ -689,6 +915,13 @@ void main(in PSInput Input, out PSOutput Output)
                 result.diagnostic =
                     "Frame count and window dimensions must be positive and fit the window API.";
                 return result;
+            }
+            if (p_scene != nullptr)
+            {
+                LightingConstants initial_lighting;
+                if (!make_lighting_constants(p_options.directional_lights, RenderView{},
+                                             initial_lighting, result.diagnostic))
+                    return result;
             }
             if (p_options.resize_probe &&
                 (p_options.resize_probe->after_frame == 0 ||
@@ -1096,12 +1329,19 @@ void main(in PSInput Input, out PSOutput Output)
                 const auto submission_start =
                     benchmark_frame ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
-                if (p_scene != nullptr &&
-                    !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
-                                                    result.diagnostic))
+                if (p_scene != nullptr)
                 {
-                    context->Flush();
-                    return result;
+                    LightingConstants lighting;
+                    if (!make_lighting_constants(p_options.directional_lights, view, lighting,
+                                                 result.diagnostic) ||
+                        !update_lighting_constants(context, scene_gpu_resources.lighting_constants,
+                                                   lighting, result.diagnostic) ||
+                        !update_dynamic_instance_buffer(context, instance_buffer, scene_instances,
+                                                        result.diagnostic))
+                    {
+                        context->Flush();
+                        return result;
+                    }
                 }
 
                 constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
@@ -1239,6 +1479,7 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
+        frame_options.directional_lights = p_options.directional_lights;
         return run_frames(frame_options, &p_scene, nullptr, nullptr, true,
                           p_options.frame_limit.has_value(), &p_input_bus);
     }
@@ -1259,6 +1500,7 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
+        frame_options.directional_lights = p_options.directional_lights;
         return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus);
     }

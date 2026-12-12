@@ -194,19 +194,30 @@ namespace Wesd::assets
                 {
                     return "material image index is outside the image array";
                 }
-                const CpuTextureSampler& sampler = material.base_color_sampler;
-                if ((sampler.min_filter != CpuTextureFilter::Nearest &&
-                     sampler.min_filter != CpuTextureFilter::Linear) ||
-                    (sampler.mag_filter != CpuTextureFilter::Nearest &&
-                     sampler.mag_filter != CpuTextureFilter::Linear) ||
-                    (sampler.wrap_s != CpuTextureAddressMode::Repeat &&
-                     sampler.wrap_s != CpuTextureAddressMode::MirroredRepeat &&
-                     sampler.wrap_s != CpuTextureAddressMode::ClampToEdge) ||
-                    (sampler.wrap_t != CpuTextureAddressMode::Repeat &&
-                     sampler.wrap_t != CpuTextureAddressMode::MirroredRepeat &&
-                     sampler.wrap_t != CpuTextureAddressMode::ClampToEdge))
+                if (material.metallic_roughness_image)
                 {
-                    return "material base-color sampler contains an invalid mode";
+                    if (*material.metallic_roughness_image >= p_scene.images.size())
+                        return "material metallic-roughness image index is outside the image array";
+                    if (p_scene.images[*material.metallic_roughness_image].channels < 3)
+                        return "material metallic-roughness image must have RGB channels";
+                }
+                const auto valid_sampler = [](const CpuTextureSampler& p_sampler)
+                {
+                    return (p_sampler.min_filter == CpuTextureFilter::Nearest ||
+                            p_sampler.min_filter == CpuTextureFilter::Linear) &&
+                           (p_sampler.mag_filter == CpuTextureFilter::Nearest ||
+                            p_sampler.mag_filter == CpuTextureFilter::Linear) &&
+                           (p_sampler.wrap_s == CpuTextureAddressMode::Repeat ||
+                            p_sampler.wrap_s == CpuTextureAddressMode::MirroredRepeat ||
+                            p_sampler.wrap_s == CpuTextureAddressMode::ClampToEdge) &&
+                           (p_sampler.wrap_t == CpuTextureAddressMode::Repeat ||
+                            p_sampler.wrap_t == CpuTextureAddressMode::MirroredRepeat ||
+                            p_sampler.wrap_t == CpuTextureAddressMode::ClampToEdge);
+                };
+                if (!valid_sampler(material.base_color_sampler) ||
+                    !valid_sampler(material.metallic_roughness_sampler))
+                {
+                    return "material texture sampler contains an invalid mode";
                 }
             }
             return std::nullopt;

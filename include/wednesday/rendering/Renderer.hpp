@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wednesday/core/input/InputBus.hpp"
+#include "wednesday/rendering/RenderSceneData.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,7 @@ namespace Wesd::rendering
         std::uint32_t height = 720;
         std::optional<WindowResizeProbe> resize_probe;
         std::optional<std::size_t> benchmark_warmup_frames;
+        std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
     };
 
     struct InteractiveSceneOptions
@@ -53,6 +55,7 @@ namespace Wesd::rendering
         std::uint32_t height = 720;
         std::optional<std::size_t> frame_limit;
         std::function<bool(float)> frame_update;
+        std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
     };
 
     struct RendererBenchmark

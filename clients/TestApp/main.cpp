@@ -32,7 +32,7 @@ namespace
         std::optional<std::size_t> frame_limit;
     };
 
-    std::optional<Wesd::assets::AssetError> import_bird(
+    std::optional<Wesd::assets::AssetError> import_katana(
         Wesd::EngineContext& p_engine, Wesd::assets::CpuStaticScene& r_scene);
 
     class TestProject final : public Wesd::Project
@@ -50,11 +50,12 @@ namespace
         {
             Wesd::Project::initialise();
             const std::optional<Wesd::assets::AssetError> import_error =
-                import_bird(m_engine, m_scene);
+                import_katana(m_engine, m_scene);
             if (import_error)
             {
                 throw std::runtime_error(
-                    "Bird import failed [" + std::to_string(static_cast<int>(import_error->code)) +
+                    "Katana import failed [" +
+                    std::to_string(static_cast<int>(import_error->code)) +
                     "] " + import_error->source_path.string() + " (" + import_error->stage +
                     "): " + import_error->message);
             }
@@ -62,9 +63,9 @@ namespace
             const auto root = std::find_if(
                 m_scene.nodes.begin(), m_scene.nodes.end(),
                 [](const Wesd::assets::CpuSceneNode& p_node)
-                { return p_node.name == "root"; });
+                { return p_node.name == "RootNode"; });
             if (root == m_scene.nodes.end())
-                throw std::runtime_error("Bird scene does not contain a root node.");
+                throw std::runtime_error("Katana scene does not contain a RootNode.");
 
             m_root_index =
                 static_cast<std::size_t>(std::distance(m_scene.nodes.begin(), root));
@@ -150,14 +151,14 @@ namespace
         return true;
     }
 
-    std::optional<Wesd::assets::AssetError> import_bird(
+    std::optional<Wesd::assets::AssetError> import_katana(
         Wesd::EngineContext& p_engine, Wesd::assets::CpuStaticScene& r_scene)
     {
         auto importer = std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
         Wesd::assets::AssetPipeline pipeline(p_engine.workers(), importer, 1);
-        const std::filesystem::path bird_path =
-            std::filesystem::path(WEDNESDAY_SOURCE_DIR) / "tests" / "fixtures" / "bird.glb";
-        auto handle = pipeline.request_static_scene(bird_path);
+        const std::filesystem::path katana_path =
+            std::filesystem::path(WEDNESDAY_SOURCE_DIR) / "tests" / "fixtures" / "katana.glb";
+        auto handle = pipeline.request_static_scene(katana_path);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
 
         for (;;)
@@ -171,7 +172,7 @@ namespace
                 {
                     pipeline.shutdown();
                     return Wesd::assets::AssetError{
-                        Wesd::assets::AssetErrorCode::InvalidAsset, bird_path, "publication",
+                        Wesd::assets::AssetErrorCode::InvalidAsset, katana_path, "publication",
                         "asset pipeline reported Ready without publishing a scene"};
                 }
                 r_scene = *scene;
@@ -190,7 +191,7 @@ namespace
                 handle.cancel();
                 pipeline.shutdown();
                 return Wesd::assets::AssetError{
-                    Wesd::assets::AssetErrorCode::ImportFailed, bird_path, "worker",
+                    Wesd::assets::AssetErrorCode::ImportFailed, katana_path, "worker",
                     "timed out waiting for asset workers"};
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -200,7 +201,8 @@ namespace
     void print_usage()
     {
         std::cerr << "Usage: TestApp [--backend d3d12|vulkan] [--frames N]\n"
-                  << "The bird spins continuously. Arrow keys orbit, -/= zoom, Escape closes.\n";
+                  << "The katana spins under directional lights. Arrow keys orbit, -/= zoom, "
+                     "Escape closes.\n";
     }
 } // namespace
 
@@ -225,6 +227,10 @@ int main(int argc, char** argv)
         TestProject project(engine, { "TestApp", options.renderer.width,
                                       options.renderer.height }, options.frame_limit);
         project.initialise();
+        options.renderer.directional_lights = {
+            {{-0.45f, -1.0f, -0.3f}, {1.0f, 0.86f, 0.68f}, 2.0f},
+            {{0.65f, -0.25f, 0.7f}, {0.35f, 0.52f, 1.0f}, 1.4f}
+        };
         options.renderer.frame_update =
             [&project](float p_delta)
         {
@@ -246,6 +252,8 @@ int main(int argc, char** argv)
         }
 
         std::cout << "Frames rendered: " << result.frames_rendered << '\n';
+        for (const std::string& warning : result.warnings)
+            std::cout << "Warning: " << warning << '\n';
         return 0;
     }
     catch (const std::exception& exception)

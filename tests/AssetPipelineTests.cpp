@@ -25,8 +25,10 @@ namespace Wesd::tests
             explicit TestImporter(
                 bool p_block = false,
                 bool p_throw = false,
-                bool p_malformed = false)
-                : m_block(p_block), m_throw(p_throw), m_malformed(p_malformed)
+                bool p_malformed = false,
+                bool p_invalid_metallic_roughness = false)
+                : m_block(p_block), m_throw(p_throw), m_malformed(p_malformed),
+                  m_invalid_metallic_roughness(p_invalid_metallic_roughness)
             {
             }
 
@@ -61,6 +63,11 @@ namespace Wesd::tests
                 scene.root_nodes.push_back(0);
                 if (m_malformed)
                     scene.nodes.front().meshes.push_back(1);
+                if (m_invalid_metallic_roughness)
+                {
+                    scene.materials.emplace_back();
+                    scene.materials.back().metallic_roughness_image = 0;
+                }
                 {
                     std::lock_guard<std::mutex> lock(m_mutex);
                     m_finished = true;
@@ -104,6 +111,7 @@ namespace Wesd::tests
             const bool m_block;
             const bool m_throw;
             const bool m_malformed;
+            const bool m_invalid_metallic_roughness;
             mutable std::mutex m_mutex;
             std::condition_variable m_condition;
             std::size_t m_calls = 0;
@@ -304,6 +312,26 @@ namespace Wesd::tests
             require(pipeline.in_flight_count() == 0,
                 "shutdown left worker jobs tracked as in flight");
         }
+
+        void asset_pipeline_rejects_invalid_metallic_roughness_image(
+            const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(1, 8, logger);
+            auto importer = std::make_shared<TestImporter>(
+                false, false, false, true);
+            assets::AssetPipeline pipeline(workers, importer, 2);
+
+            auto invalid =
+                pipeline.request_static_scene("content/invalid-material.glb");
+            require(pump_until(pipeline, invalid, assets::AssetState::Failed),
+                "material with an out-of-range metallic-roughness image was published");
+            require(invalid.error() &&
+                invalid.error()->code == assets::AssetErrorCode::InvalidAsset &&
+                invalid.error()->stage == "validate",
+                "metallic-roughness image validation error was not retained");
+        }
     }
 
     void register_asset_pipeline_tests(std::vector<TestCase>& r_tests)
@@ -319,5 +347,7 @@ namespace Wesd::tests
             asset_pipeline_bounds_admission_and_reports_import_errors });
         r_tests.push_back({ "assets", "worker-stop-and-shutdown",
             asset_pipeline_reports_stopped_workers_and_shuts_down_cooperatively });
+        r_tests.push_back({ "assets", "invalid-metallic-roughness-image",
+            asset_pipeline_rejects_invalid_metallic_roughness_image });
     }
 }

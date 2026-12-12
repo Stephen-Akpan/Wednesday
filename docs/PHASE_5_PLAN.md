@@ -148,11 +148,13 @@ support alpha modes deliberately rather than enabling blending globally.
 Document unsupported inputs and color-space conversion.
 
 **Current status:** base-color factors and sRGB textures are uploaded and
-sampled; glTF min/mag filtering and U/V wrap modes are retained; opaque and
-alpha-mask rendering are implemented. Alpha blend and metallic-roughness
-lighting remain unsupported and are reported. Importer/CPU tests and bounded
-D3D12/Vulkan GPU integrations pass in Debug and Release. Pixel-level output
-verification remains outstanding.
+sampled; metallic/roughness factors and packed linear G/B textures are imported
+and shaded with direct directional-light Cook-Torrance/GGX BRDF; glTF min/mag
+filtering and U/V wrap modes are retained; opaque and alpha-mask rendering are
+implemented. TestApp exercises the supplied Katana asset on D3D12 and Vulkan.
+Environment-map reflections, normal maps, alpha blend, and pixel-level output
+verification remain outstanding. Sponza GPU-test migration is pending its
+download.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain

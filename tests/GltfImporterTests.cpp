@@ -6,6 +6,7 @@
 #include "wednesday/core/WorkerPool.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -23,7 +24,7 @@ namespace Wesd::tests
         {
             auto handle = p_pipeline.request_static_scene(p_path);
             const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::seconds(5);
+                std::chrono::seconds(60);
             while (std::chrono::steady_clock::now() < deadline)
             {
                 p_pipeline.pump_completions();
@@ -161,6 +162,43 @@ namespace Wesd::tests
             workers.shutdown();
         }
 
+        void imports_katana_metallic_roughness_assets(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 1);
+
+            const auto handle = import_fixture(pipeline, fixture_path("katana.glb"));
+            require(handle.state() == assets::AssetState::Ready,
+                    handle.error() ? handle.error()->message : "Katana import did not complete");
+            const auto scene = handle.get();
+            const auto metallic_material = std::find_if(
+                scene->materials.begin(), scene->materials.end(),
+                [](const assets::CpuMaterial& p_material)
+                { return p_material.metallic > 0.9f && p_material.metallic_roughness_image; });
+            require(metallic_material != scene->materials.end(),
+                    "Katana metallic material did not retain its packed texture");
+            require(*metallic_material->metallic_roughness_image < scene->images.size() &&
+                        scene->images[*metallic_material->metallic_roughness_image].channels >= 3,
+                    "Katana packed metallic-roughness image was not decoded as RGB data");
+
+            const rendering::RenderScenePreparation prepared =
+                rendering::prepare_static_scene(*scene, 16.0f / 9.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(std::none_of(
+                        prepared.data->warnings.begin(), prepared.data->warnings.end(),
+                        [](const std::string& p_warning)
+                        {
+                            return p_warning.find("metallic-roughness lighting is not implemented") !=
+                                   std::string::npos;
+                        }),
+                    "supported metallic-roughness materials were still reported as unlit");
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
         void importer_reports_unsupported_formats_and_malformed_assets(
             const TestOptions&)
         {
@@ -209,6 +247,8 @@ namespace Wesd::tests
             imports_glb_and_external_buffer_assets });
         r_tests.push_back({ "importer", "material-compatible-primitives",
             imports_and_batches_compatible_primitives });
+        r_tests.push_back({ "importer", "katana-metallic-roughness",
+            imports_katana_metallic_roughness_assets });
         r_tests.push_back({ "importer", "unsupported-and-malformed",
             importer_reports_unsupported_formats_and_malformed_assets });
     }

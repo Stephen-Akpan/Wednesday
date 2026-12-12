@@ -20,6 +20,11 @@ namespace Wesd::rendering
                 { return std::isfinite(p_value) && p_value >= 0.0f && p_value <= 1.0f; });
         }
 
+        bool valid_factor(float p_factor)
+        {
+            return std::isfinite(p_factor) && p_factor >= 0.0f && p_factor <= 1.0f;
+        }
+
         bool valid_filter(assets::CpuTextureFilter p_filter)
         {
             return p_filter == assets::CpuTextureFilter::Nearest ||
@@ -87,6 +92,10 @@ namespace Wesd::rendering
 
         std::vector<math::Transform3D> global_transforms(p_scene.nodes.size());
         std::vector<std::uint8_t> transform_states(p_scene.nodes.size(), 0);
+        RenderSceneData draw_data;
+        draw_data.warnings = p_scene.warnings;
+        std::vector<std::vector<math::Vector3>> mesh_normals(p_scene.meshes.size());
+        std::vector<bool> mesh_normals_ready(p_scene.meshes.size(), false);
         std::function<bool(std::size_t)> resolve_transform = [&](std::size_t p_node_index)
         {
             if (p_node_index >= p_scene.nodes.size())
@@ -160,6 +169,56 @@ namespace Wesd::rendering
                 result.diagnostic = "Mesh index references a vertex outside its mesh.";
                 return false;
             }
+            if (!mesh_normals_ready[p_mesh_index])
+            {
+                std::vector<math::Vector3>& normals = mesh_normals[p_mesh_index];
+                normals.assign(mesh.vertices.size(), {});
+                std::vector<bool> has_imported_normal(mesh.vertices.size(), false);
+                for (std::size_t vertex_index = 0; vertex_index < mesh.vertices.size();
+                     ++vertex_index)
+                {
+                    if (!mesh.vertices[vertex_index].normal.is_finite())
+                    {
+                        result.diagnostic = "Mesh contains a non-finite vertex normal.";
+                        return false;
+                    }
+                    const math::Vector3& imported_normal = mesh.vertices[vertex_index].normal;
+                    if (imported_normal.length_squared() > math::epsilon * math::epsilon)
+                    {
+                        normals[vertex_index] = imported_normal.normalized();
+                        has_imported_normal[vertex_index] = true;
+                    }
+                }
+                for (std::size_t index = 0; index < mesh.indices.size(); index += 3)
+                {
+                    const std::uint32_t a = mesh.indices[index];
+                    const std::uint32_t b = mesh.indices[index + 1];
+                    const std::uint32_t c = mesh.indices[index + 2];
+                    const math::Vector3 face_normal =
+                        (mesh.vertices[b].position - mesh.vertices[a].position)
+                            .cross(mesh.vertices[c].position - mesh.vertices[a].position);
+                    if (!face_normal.is_finite())
+                    {
+                        result.diagnostic = "Generated mesh normal is non-finite.";
+                        return false;
+                    }
+                    if (!has_imported_normal[a])
+                        normals[a] += face_normal;
+                    if (!has_imported_normal[b])
+                        normals[b] += face_normal;
+                    if (!has_imported_normal[c])
+                        normals[c] += face_normal;
+                }
+                for (math::Vector3& normal : normals)
+                {
+                    if (normal.length_squared() <= math::epsilon * math::epsilon)
+                        normal = {0.0f, 0.0f, 1.0f};
+                    else
+                        normal = normal.normalized();
+                }
+                mesh_normals_ready[p_mesh_index] = true;
+            }
+
             mesh_instances[p_mesh_index].push_back({p_node_index, p_transform});
             return true;
         };
@@ -199,8 +258,6 @@ namespace Wesd::rendering
         float min_z = std::numeric_limits<float>::max();
         float max_z = std::numeric_limits<float>::lowest();
         bool has_geometry = false;
-        RenderSceneData draw_data;
-
         for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
         {
             const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
@@ -226,19 +283,24 @@ namespace Wesd::rendering
             {
                 const assets::CpuMaterial& material = p_scene.materials[*mesh.material_index];
                 if (!valid_color(material.base_color) ||
-                    !std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0.0f ||
-                    material.alpha_cutoff > 1.0f)
+                    !valid_factor(material.alpha_cutoff) ||
+                    !valid_factor(material.metallic) || !valid_factor(material.roughness))
                 {
                     result.diagnostic =
-                        "Material base color and alpha cutoff must be finite and in [0, 1].";
+                        "Material base color, metallic, roughness, and alpha cutoff must be "
+                        "finite and in [0, 1].";
                     return result;
                 }
                 if (!valid_filter(material.base_color_sampler.min_filter) ||
                     !valid_filter(material.base_color_sampler.mag_filter) ||
                     !valid_address_mode(material.base_color_sampler.wrap_s) ||
-                    !valid_address_mode(material.base_color_sampler.wrap_t))
+                    !valid_address_mode(material.base_color_sampler.wrap_t) ||
+                    !valid_filter(material.metallic_roughness_sampler.min_filter) ||
+                    !valid_filter(material.metallic_roughness_sampler.mag_filter) ||
+                    !valid_address_mode(material.metallic_roughness_sampler.wrap_s) ||
+                    !valid_address_mode(material.metallic_roughness_sampler.wrap_t))
                 {
-                    result.diagnostic = "Material base-color sampler contains an invalid mode.";
+                    result.diagnostic = "Material texture sampler contains an invalid mode.";
                     return result;
                 }
                 if (material.base_color_image)
@@ -254,14 +316,22 @@ namespace Wesd::rendering
                         return result;
                     }
                 }
-                if ((material.metallic != 1.0f || material.roughness != 1.0f) &&
-                    std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
-                              "Metallic-roughness lighting is not implemented; rendering "
-                              "uses unlit base color.") == draw_data.warnings.end())
+                if (material.metallic_roughness_image)
                 {
-                    draw_data.warnings.push_back(
-                        "Metallic-roughness lighting is not implemented; rendering uses unlit "
-                        "base color.");
+                    if (*material.metallic_roughness_image >= p_scene.images.size())
+                    {
+                        result.diagnostic =
+                            "Material metallic-roughness image index is outside the image array.";
+                        return result;
+                    }
+                    const assets::CpuImage& image =
+                        p_scene.images[*material.metallic_roughness_image];
+                    if (!valid_image(image) || image.channels < 3)
+                    {
+                        result.diagnostic =
+                            "Material metallic-roughness image must have valid RGB data.";
+                        return result;
+                    }
                 }
                 if (material.alpha_mode == assets::CpuMaterial::AlphaMode::Blend &&
                     std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
@@ -411,11 +481,15 @@ namespace Wesd::rendering
             for (std::size_t mesh_index : group.mesh_indices)
             {
                 const assets::CpuMesh& mesh = p_scene.meshes[mesh_index];
-                for (const assets::CpuVertex& vertex : mesh.vertices)
+                for (std::size_t vertex_index = 0; vertex_index < mesh.vertices.size();
+                     ++vertex_index)
                 {
+                    const assets::CpuVertex& vertex = mesh.vertices[vertex_index];
+                    const math::Vector3& normal = mesh_normals[mesh_index][vertex_index];
                     draw_data.vertices.push_back(
                         {{vertex.position.x, vertex.position.y, vertex.position.z},
-                         {vertex.tex_coord.x, vertex.tex_coord.y}});
+                         {vertex.tex_coord.x, vertex.tex_coord.y},
+                         {normal.x, normal.y, normal.z}});
                 }
                 for (std::uint32_t index : mesh.indices)
                     draw_data.indices.push_back(
@@ -444,6 +518,23 @@ namespace Wesd::rendering
                 instance.clip_transform_x[3] = clip_origin[0];
                 instance.clip_transform_y[3] = clip_origin[1];
                 instance.clip_transform_z[3] = clip_origin[2];
+                math::Basis normal_basis;
+                try
+                {
+                    normal_basis = transform.basis.inverse().transposed();
+                }
+                catch (const std::domain_error&)
+                {
+                    result.diagnostic =
+                        "Scene contains a singular transform that cannot transform normals.";
+                    return result;
+                }
+                instance.normal_transform_x = {normal_basis.x_axis.x, normal_basis.y_axis.x,
+                                               normal_basis.z_axis.x};
+                instance.normal_transform_y = {normal_basis.x_axis.y, normal_basis.y_axis.y,
+                                               normal_basis.z_axis.y};
+                instance.normal_transform_z = {normal_basis.x_axis.z, normal_basis.y_axis.z,
+                                               normal_basis.z_axis.z};
                 draw_data.instances.push_back(instance);
             }
             draw_data.batches.push_back(batch);
@@ -497,10 +588,12 @@ namespace Wesd::rendering
             if (!std::all_of(vertex.position.begin(), vertex.position.end(),
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(vertex.tex_coord.begin(), vertex.tex_coord.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(vertex.normal.begin(), vertex.normal.end(),
                              [](float value) { return std::isfinite(value); }))
             {
                 result.diagnostic =
-                    "Render scene contains a non-finite position or texture coordinate.";
+                    "Render scene contains a non-finite vertex attribute.";
                 return result;
             }
         }
@@ -511,6 +604,15 @@ namespace Wesd::rendering
                 !std::all_of(instance.clip_transform_y.begin(), instance.clip_transform_y.end(),
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.clip_transform_z.begin(), instance.clip_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.normal_transform_x.begin(),
+                             instance.normal_transform_x.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.normal_transform_y.begin(),
+                             instance.normal_transform_y.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.normal_transform_z.begin(),
+                             instance.normal_transform_z.end(),
                              [](float value) { return std::isfinite(value); }))
             {
                 result.diagnostic = "Render scene contains a non-finite instance transform.";
@@ -546,6 +648,33 @@ namespace Wesd::rendering
             }
         }
 
+        result.valid = true;
+        return result;
+    }
+
+    RenderSceneValidation validate_directional_lights(
+        const std::vector<DirectionalLight>& p_lights)
+    {
+        RenderSceneValidation result;
+        if (p_lights.size() > max_directional_lights)
+        {
+            result.diagnostic = "Scene exceeds the supported directional light limit.";
+            return result;
+        }
+        for (const DirectionalLight& light : p_lights)
+        {
+            if (!light.direction.is_finite() ||
+                light.direction.length_squared() <= math::epsilon * math::epsilon ||
+                !light.color.is_finite() || light.color.x < 0.0f || light.color.y < 0.0f ||
+                light.color.z < 0.0f || !std::isfinite(light.intensity) ||
+                light.intensity < 0.0f)
+            {
+                result.diagnostic =
+                    "Directional lights require a finite non-zero direction, non-negative "
+                    "finite color, and non-negative finite intensity.";
+                return result;
+            }
+        }
         result.valid = true;
         return result;
     }

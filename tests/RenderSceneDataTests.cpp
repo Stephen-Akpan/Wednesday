@@ -51,6 +51,8 @@ namespace Wesd::tests
                     "instanced batch did not retain its material or instance count");
             require(data.vertices[1].tex_coord == std::array<float, 2>{1.0f, 0.0f},
                     "mesh UVs were not preserved for material texture sampling");
+            require(data.vertices[0].normal == std::array<float, 3>{0.0f, 0.0f, 1.0f},
+                    "missing vertex normals were not generated from triangle geometry");
             require(data.instances[0].clip_transform_x[3] <
                         data.instances[1].clip_transform_x[3],
                     "node transforms did not affect per-instance transforms");
@@ -272,6 +274,51 @@ namespace Wesd::tests
                         invalid.diagnostic.find("alpha cutoff") != std::string::npos,
                     "invalid alpha-mask cutoff was accepted");
         }
+
+        void validates_directional_light_inputs(const TestOptions&)
+        {
+            const auto valid = rendering::validate_directional_lights(
+                {rendering::DirectionalLight{}});
+            require(valid.succeeded(), valid.diagnostic);
+
+            std::vector<rendering::DirectionalLight> too_many(
+                rendering::max_directional_lights + 1);
+            require(!rendering::validate_directional_lights(too_many).succeeded(),
+                    "directional light limit was not enforced");
+
+            rendering::DirectionalLight invalid_direction;
+            invalid_direction.direction = {};
+            require(!rendering::validate_directional_lights({invalid_direction}).succeeded(),
+                    "zero directional-light direction was accepted");
+
+            rendering::DirectionalLight invalid_intensity;
+            invalid_intensity.intensity = -1.0f;
+            require(!rendering::validate_directional_lights({invalid_intensity}).succeeded(),
+                    "negative directional-light intensity was accepted");
+        }
+
+        void validates_metallic_roughness_material_inputs(const TestOptions&)
+        {
+            assets::CpuStaticScene scene = make_triangle_scene();
+            scene.materials[0].metallic = 1.1f;
+            auto invalid_factor = rendering::prepare_static_scene(scene, 1.0f);
+            require(!invalid_factor.succeeded() &&
+                        invalid_factor.diagnostic.find("metallic") != std::string::npos,
+                    "out-of-range metallic factor was accepted");
+
+            scene.materials[0].metallic = 1.0f;
+            scene.materials[0].metallic_roughness_image = 0;
+            assets::CpuImage grayscale;
+            grayscale.width = 1;
+            grayscale.height = 1;
+            grayscale.channels = 1;
+            grayscale.pixels = {255};
+            scene.images.push_back(grayscale);
+            auto invalid_texture = rendering::prepare_static_scene(scene, 1.0f);
+            require(!invalid_texture.succeeded() &&
+                        invalid_texture.diagnostic.find("RGB") != std::string::npos,
+                    "single-channel metallic-roughness texture was accepted");
+        }
     } // namespace
 
     void register_render_scene_data_tests(std::vector<TestCase>& r_tests)
@@ -290,5 +337,9 @@ namespace Wesd::tests
                            prepares_scene_for_changed_and_rejects_invalid_views});
         r_tests.push_back({"render-data", "alpha-mask-material",
                            prepares_alpha_mask_materials_and_rejects_invalid_cutoffs});
+        r_tests.push_back({"render-data", "directional-light-validation",
+                           validates_directional_light_inputs});
+        r_tests.push_back({"render-data", "metallic-roughness-validation",
+                           validates_metallic_roughness_material_inputs});
     }
 } // namespace Wesd::tests

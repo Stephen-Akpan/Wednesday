@@ -1,6 +1,9 @@
 #pragma once
 
+#include "wednesday/math/Vector3.hpp"
+
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -13,6 +16,15 @@ namespace Wesd::assets
 
 namespace Wesd::rendering
 {
+    inline constexpr std::size_t max_directional_lights = 4;
+
+    struct DirectionalLight
+    {
+        math::Vector3 direction{-0.4f, -1.0f, -0.25f};
+        math::Vector3 color{1.0f, 1.0f, 1.0f};
+        float intensity = 1.0f;
+    };
+
     struct RenderView
     {
         float yaw_radians = 0.7853981634f;
@@ -24,6 +36,7 @@ namespace Wesd::rendering
     {
         std::array<float, 3> position{};
         std::array<float, 2> tex_coord{};
+        std::array<float, 3> normal{0.0f, 0.0f, 1.0f};
     };
 
     struct RenderInstance
@@ -31,6 +44,9 @@ namespace Wesd::rendering
         std::array<float, 4> clip_transform_x{};
         std::array<float, 4> clip_transform_y{};
         std::array<float, 4> clip_transform_z{};
+        std::array<float, 3> normal_transform_x{1.0f, 0.0f, 0.0f};
+        std::array<float, 3> normal_transform_y{0.0f, 1.0f, 0.0f};
+        std::array<float, 3> normal_transform_z{0.0f, 0.0f, 1.0f};
     };
 
     struct RenderBatch
@@ -73,4 +89,6 @@ namespace Wesd::rendering
                                                 float p_aspect_ratio,
                                                 const RenderView& p_view = {});
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data);
+    RenderSceneValidation validate_directional_lights(
+        const std::vector<DirectionalLight>& p_lights);
 } // namespace Wesd::rendering
