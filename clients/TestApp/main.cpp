@@ -34,6 +34,7 @@ namespace
         std::filesystem::path shadow_capture_directory;
         bool shadow_test_scene = false;
         bool verify_shadow_output = false;
+        bool verify_alpha_output = false;
     };
 
     struct PixelRegion
@@ -218,6 +219,32 @@ namespace
         return true;
     }
 
+    bool verify_alpha_blended_output(const std::filesystem::path& p_directory,
+                                     std::string& r_diagnostic)
+    {
+        std::uint64_t blended_pixels = 0;
+        if (!visit_bmp_pixels(
+                p_directory / "final-render.bmp",
+                [&blended_pixels](std::uint32_t, std::uint32_t, std::uint8_t p_red,
+                                  std::uint8_t p_green, std::uint8_t p_blue)
+                {
+                    if (p_red >= 125 && p_red <= 160 &&
+                        p_green >= 95 && p_green <= 130 &&
+                        p_blue >= 90 && p_blue <= 125)
+                        ++blended_pixels;
+                },
+                r_diagnostic))
+            return false;
+        if (blended_pixels < 500)
+        {
+            r_diagnostic =
+                "Alpha blend check found only " + std::to_string(blended_pixels) +
+                " intermediate-color pixels; expected at least 500.";
+            return false;
+        }
+        return true;
+    }
+
     void append_quad(Wesd::assets::CpuMesh& r_mesh,
                      const std::array<Wesd::math::Vector3, 4>& p_positions,
                      Wesd::math::Vector3 p_normal)
@@ -379,6 +406,7 @@ namespace
         bool shadow_test_seen = false;
         bool shadow_capture_seen = false;
         bool shadow_verification_seen = false;
+        bool alpha_verification_seen = false;
         bool environment_map_seen = false;
         for (int index = 1; index < argc; ++index)
         {
@@ -453,6 +481,11 @@ namespace
                 r_options.verify_shadow_output = true;
                 shadow_verification_seen = true;
             }
+            else if (argument == "--verify-alpha-output" && !alpha_verification_seen)
+            {
+                r_options.verify_alpha_output = true;
+                alpha_verification_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid or repeated TestApp option.\n";
@@ -468,6 +501,13 @@ namespace
             (!r_options.shadow_test_scene || r_options.shadow_capture_directory.empty()))
         {
             std::cerr << "--verify-shadow-output requires --shadow-test and --capture-shadow.\n";
+            return false;
+        }
+        if (r_options.verify_alpha_output &&
+            (r_options.shadow_test_scene || !scene_seen ||
+             r_options.shadow_capture_directory.empty()))
+        {
+            std::cerr << "--verify-alpha-output requires --scene and --capture-shadow.\n";
             return false;
         }
         return true;
@@ -524,13 +564,15 @@ namespace
     {
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
                      "[--environment-map path] [--backend d3d12|vulkan] [--frames N] "
-                     "[--capture-shadow directory] [--verify-shadow-output]\n"
+                     "[--capture-shadow directory] [--verify-shadow-output | "
+                     "--verify-alpha-output]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
                      "--environment-map loads a Radiance HDR equirectangular image for reflections. "
                      "--capture-shadow saves the shadow map and rendered frame as BMP files. "
-                     "--verify-shadow-output checks captured shadow-fixture pixels.\n";
+                     "--verify-shadow-output checks captured shadow-fixture pixels. "
+                     "--verify-alpha-output checks blended material pixels.\n";
     }
 } // namespace
 
@@ -620,8 +662,20 @@ int main(int argc, char** argv)
             }
             std::cout << "Shadow output checks passed.\n";
         }
+        if (options.verify_alpha_output)
+        {
+            std::string diagnostic;
+            if (!verify_alpha_blended_output(options.shadow_capture_directory, diagnostic))
+            {
+                std::cerr << "Alpha blend output verification failed: " << diagnostic << '\n';
+                return 1;
+            }
+            std::cout << "Alpha blend output checks passed.\n";
+        }
 
         std::cout << "Frames rendered: " << result.frames_rendered
+                  << "; Transparent indexed draws: "
+                  << result.transparent_indexed_draws
                   << "; Shadow indexed draws: " << result.shadow_indexed_draws << '\n';
         if (options.renderer.environment_map_path)
             std::cout << "Environment map loaded: "

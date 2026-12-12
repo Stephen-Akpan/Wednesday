@@ -297,7 +297,22 @@ if(BUILD_TESTING)
                 wednesday-test-app-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 125"
+                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 375"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-test-app-alpha-blend-${backend}-integration
+                COMMAND TestApp
+                    --scene "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/alpha_blend.gltf"
+                    --backend ${backend}
+                    --frames 2
+                    --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/alpha-blend-${backend}"
+                    --verify-alpha-output)
+            set_tests_properties(
+                wednesday-test-app-alpha-blend-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;alpha-blend;${backend}"
+                    PASS_REGULAR_EXPRESSION "Alpha blend output checks passed"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

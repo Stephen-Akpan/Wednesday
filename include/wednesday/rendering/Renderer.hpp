@@ -85,6 +85,7 @@ namespace Wesd::rendering
         RendererStatus status = RendererStatus::Failed;
         std::size_t frames_rendered = 0;
         std::size_t indexed_draws = 0;
+        std::size_t transparent_indexed_draws = 0;
         std::size_t shadow_indexed_draws = 0;
         std::size_t instances_submitted = 0;
         bool resize_observed = false;

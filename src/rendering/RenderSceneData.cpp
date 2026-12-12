@@ -374,15 +374,6 @@ namespace Wesd::rendering
                         return result;
                     }
                 }
-                if (material.alpha_mode == assets::CpuMaterial::AlphaMode::Blend &&
-                    std::find(draw_data.warnings.begin(), draw_data.warnings.end(),
-                              "Blended alpha materials are rendered opaque; sorting and blending "
-                              "are not implemented.") == draw_data.warnings.end())
-                {
-                    draw_data.warnings.push_back(
-                        "Blended alpha materials are rendered opaque; sorting and blending are not "
-                        "implemented.");
-                }
             }
 
             for (const MeshInstance& instance : transforms)
@@ -459,11 +450,54 @@ namespace Wesd::rendering
         float center_z = 0.0f;
         float half_height = 0.0f;
         float half_depth = 0.0f;
-        float shadow_center_x = 0.0f;
-        float shadow_center_y = 0.0f;
-        float shadow_center_z = 0.0f;
-        float shadow_half_height = 0.0f;
-        float shadow_half_depth = 0.0f;
+        const auto append_shadow_cascade =
+            [&](float p_min_x, float p_max_x, float p_min_y, float p_max_y,
+                float p_split_near, float p_split_far, float p_blend_start)
+        {
+            RenderShadowCascade cascade;
+            float cascade_half_height = std::max(
+                std::max(p_max_x * 0.5f - p_min_x * 0.5f,
+                         p_max_y * 0.5f - p_min_y * 0.5f),
+                math::epsilon);
+            if (p_camera != nullptr)
+                cascade_half_height *= 1.05f;
+            else
+                cascade_half_height *= 1.1f;
+            const float center_x = p_min_x * 0.5f + p_max_x * 0.5f;
+            const float center_y = p_min_y * 0.5f + p_max_y * 0.5f;
+            const float texel_world_size =
+                2.0f * cascade_half_height /
+                static_cast<float>(directional_shadow_map_resolution);
+            const float snapped_center_x =
+                std::floor(center_x / texel_world_size + 0.5f) * texel_world_size;
+            const float snapped_center_y =
+                std::floor(center_y / texel_world_size + 0.5f) * texel_world_size;
+            const float center_z = shadow_min_z * 0.5f + shadow_max_z * 0.5f;
+            const float half_depth =
+                std::max(shadow_max_z * 0.5f - shadow_min_z * 0.5f, math::epsilon) * 1.1f;
+            const float inverse_half_height = 1.0f / cascade_half_height;
+            const float inverse_depth = 1.0f / (2.0f * half_depth);
+            cascade.transform_x = {
+                shadow_right.x * inverse_half_height,
+                shadow_right.y * inverse_half_height,
+                shadow_right.z * inverse_half_height,
+                -snapped_center_x * inverse_half_height};
+            cascade.transform_y = {
+                shadow_up.x * inverse_half_height,
+                shadow_up.y * inverse_half_height,
+                shadow_up.z * inverse_half_height,
+                -snapped_center_y * inverse_half_height};
+            cascade.transform_z = {
+                -shadow_backward.x * inverse_depth,
+                -shadow_backward.y * inverse_depth,
+                -shadow_backward.z * inverse_depth,
+                0.5f + center_z * inverse_depth};
+            cascade.transform_w = {0.0f, 0.0f, 0.0f, 1.0f};
+            cascade.split_near = p_split_near;
+            cascade.split_far = p_split_far;
+            cascade.blend_start = p_blend_start;
+            draw_data.shadow_cascades.push_back(cascade);
+        };
         if (p_camera == nullptr)
         {
             center_x = min_x * 0.5f + max_x * 0.5f;
@@ -487,42 +521,75 @@ namespace Wesd::rendering
         {
             if (p_camera != nullptr)
             {
-                constexpr float shadow_half_depth_range =
-                    directional_shadow_depth_range * 0.5f;
-                const float texel_world_size =
-                    directional_shadow_coverage /
-                    static_cast<float>(directional_shadow_map_resolution);
-                const math::Vector3& camera_position = p_camera->position();
-                const float camera_light_x = camera_position.dot(shadow_right);
-                const float camera_light_y = camera_position.dot(shadow_up);
-                shadow_center_x =
-                    std::floor(camera_light_x / texel_world_size + 0.5f) * texel_world_size;
-                shadow_center_y =
-                    std::floor(camera_light_y / texel_world_size + 0.5f) * texel_world_size;
-                shadow_center_z = camera_position.dot(shadow_backward);
-                shadow_half_height = directional_shadow_coverage * 0.5f;
-                shadow_half_depth = shadow_half_depth_range;
+                const float split_far =
+                    std::min(p_camera->far_clip(), directional_shadow_distance);
+                if (split_far <= p_camera->near_clip())
+                {
+                    result.diagnostic =
+                        "Camera far clip must exceed the near clip for directional shadows.";
+                    return result;
+                }
+                float split_near = p_camera->near_clip();
+                float frustum_near = split_near;
+                for (std::size_t cascade_index = 0;
+                     cascade_index < directional_shadow_cascade_count;
+                     ++cascade_index)
+                {
+                    const float fraction =
+                        static_cast<float>(cascade_index + 1) /
+                        static_cast<float>(directional_shadow_cascade_count);
+                    const float logarithmic_split =
+                        p_camera->near_clip() *
+                        std::pow(split_far / p_camera->near_clip(), fraction);
+                    const float uniform_split =
+                        p_camera->near_clip() + (split_far - p_camera->near_clip()) * fraction;
+                    const float cascade_far =
+                        0.6f * logarithmic_split + 0.4f * uniform_split;
+                    float cascade_min_x = std::numeric_limits<float>::max();
+                    float cascade_max_x = std::numeric_limits<float>::lowest();
+                    float cascade_min_y = std::numeric_limits<float>::max();
+                    float cascade_max_y = std::numeric_limits<float>::lowest();
+                    const float tangent =
+                        std::tan(p_camera->vertical_fov_radians() * 0.5f);
+                    for (float distance : {frustum_near, cascade_far})
+                    {
+                        const math::Vector3 center =
+                            p_camera->position() + p_camera->forward() * distance;
+                        const float frustum_half_height = distance * tangent;
+                        const float frustum_half_width =
+                            frustum_half_height * p_aspect_ratio;
+                        for (float vertical_sign : {-1.0f, 1.0f})
+                        {
+                            for (float horizontal_sign : {-1.0f, 1.0f})
+                            {
+                                const math::Vector3 corner =
+                                    center + p_camera->right() *
+                                                 (horizontal_sign * frustum_half_width) +
+                                    p_camera->up() *
+                                        (vertical_sign * frustum_half_height);
+                                const float light_x = corner.dot(shadow_right);
+                                const float light_y = corner.dot(shadow_up);
+                                cascade_min_x = std::min(cascade_min_x, light_x);
+                                cascade_max_x = std::max(cascade_max_x, light_x);
+                                cascade_min_y = std::min(cascade_min_y, light_y);
+                                cascade_max_y = std::max(cascade_max_y, light_y);
+                            }
+                        }
+                    }
+                    const float blend_start =
+                        cascade_far - (cascade_far - split_near) * 0.1f;
+                    append_shadow_cascade(
+                        cascade_min_x, cascade_max_x, cascade_min_y, cascade_max_y,
+                        split_near, cascade_far, blend_start);
+                    split_near = cascade_far;
+                    frustum_near = blend_start;
+                }
             }
             else
             {
-                shadow_center_x = shadow_min_x * 0.5f + shadow_max_x * 0.5f;
-                shadow_center_y = shadow_min_y * 0.5f + shadow_max_y * 0.5f;
-                shadow_center_z = shadow_min_z * 0.5f + shadow_max_z * 0.5f;
-                shadow_half_height =
-                    std::max(std::max(shadow_max_y * 0.5f - shadow_min_y * 0.5f,
-                                      shadow_max_x * 0.5f - shadow_min_x * 0.5f),
-                             math::epsilon) *
-                    1.1f;
-                shadow_half_depth =
-                    std::max(shadow_max_z * 0.5f - shadow_min_z * 0.5f, math::epsilon) * 1.1f;
-            }
-            if (!std::isfinite(shadow_center_x) || !std::isfinite(shadow_center_y) ||
-                !std::isfinite(shadow_center_z) || !std::isfinite(shadow_half_height) ||
-                !std::isfinite(shadow_half_depth))
-            {
-                result.diagnostic =
-                    "Directional shadow bounds exceed the finite projection range.";
-                return result;
+                append_shadow_cascade(shadow_min_x, shadow_max_x,
+                                      shadow_min_y, shadow_max_y,
+                                      0.0f, directional_shadow_distance, 0.0f);
             }
         }
 
@@ -553,18 +620,6 @@ namespace Wesd::rendering
                 0.5f - (camera_z - center_z) / (2.0f * half_depth),
                 1.0f};
         };
-        const auto project_shadow_world = [&](const math::Vector3& p_position)
-        {
-            const float light_x = p_position.dot(shadow_right);
-            const float light_y = p_position.dot(shadow_up);
-            const float light_z = p_position.dot(shadow_backward);
-            return std::array<float, 4>{
-                (light_x - shadow_center_x) / shadow_half_height,
-                (light_y - shadow_center_y) / shadow_half_height,
-                0.5f - (light_z - shadow_center_z) / (2.0f * shadow_half_depth),
-                1.0f};
-        };
-
         std::vector<PrimitiveBatchGroup> batch_groups;
         std::map<std::pair<std::optional<std::size_t>, std::vector<std::size_t>>, std::size_t>
             group_indices;
@@ -629,6 +684,14 @@ namespace Wesd::rendering
             batch.instance_count = static_cast<std::uint32_t>(transforms.size());
             batch.material_index = group.material_index;
 
+            math::Vector3 group_min{
+                std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::max()};
+            math::Vector3 group_max{
+                std::numeric_limits<float>::lowest(),
+                std::numeric_limits<float>::lowest(),
+                std::numeric_limits<float>::lowest()};
             std::size_t relative_vertex_base = 0;
             for (std::size_t mesh_index : group.mesh_indices)
             {
@@ -638,6 +701,12 @@ namespace Wesd::rendering
                 {
                     const assets::CpuVertex& vertex = mesh.vertices[vertex_index];
                     const math::Vector3& normal = mesh_normals[mesh_index][vertex_index];
+                    group_min.x = std::min(group_min.x, vertex.position.x);
+                    group_min.y = std::min(group_min.y, vertex.position.y);
+                    group_min.z = std::min(group_min.z, vertex.position.z);
+                    group_max.x = std::max(group_max.x, vertex.position.x);
+                    group_max.y = std::max(group_max.y, vertex.position.y);
+                    group_max.z = std::max(group_max.z, vertex.position.z);
                     draw_data.vertices.push_back(
                         {{vertex.position.x, vertex.position.y, vertex.position.z},
                          {vertex.tex_coord.x, vertex.tex_coord.y},
@@ -649,6 +718,14 @@ namespace Wesd::rendering
                 relative_vertex_base += mesh.vertices.size();
             }
             batch.index_count = static_cast<std::uint32_t>(index_count);
+            const std::uint32_t batch_index =
+                static_cast<std::uint32_t>(draw_data.batches.size());
+            const math::Vector3 local_center =
+                group_min * 0.5f + group_max * 0.5f;
+            const bool is_transparent =
+                group.material_index &&
+                p_scene.materials[*group.material_index].alpha_mode ==
+                    assets::CpuMaterial::AlphaMode::Blend;
 
             for (const MeshInstance& mesh_instance : transforms)
             {
@@ -674,29 +751,15 @@ namespace Wesd::rendering
                 instance.clip_transform_y[3] = clip_origin[1];
                 instance.clip_transform_z[3] = clip_origin[2];
                 instance.clip_transform_w[3] = clip_origin[3];
-                if (p_shadow_direction)
-                {
-                    const auto shadow_origin =
-                        project_shadow_world(transform.xform({0.0f, 0.0f, 0.0f}));
-                    const auto shadow_x =
-                        project_shadow_world(transform.xform({1.0f, 0.0f, 0.0f}));
-                    const auto shadow_y =
-                        project_shadow_world(transform.xform({0.0f, 1.0f, 0.0f}));
-                    const auto shadow_z =
-                        project_shadow_world(transform.xform({0.0f, 0.0f, 1.0f}));
-                    instance.shadow_transform_x = {
-                        shadow_x[0] - shadow_origin[0], shadow_y[0] - shadow_origin[0],
-                        shadow_z[0] - shadow_origin[0], shadow_origin[0]};
-                    instance.shadow_transform_y = {
-                        shadow_x[1] - shadow_origin[1], shadow_y[1] - shadow_origin[1],
-                        shadow_z[1] - shadow_origin[1], shadow_origin[1]};
-                    instance.shadow_transform_z = {
-                        shadow_x[2] - shadow_origin[2], shadow_y[2] - shadow_origin[2],
-                        shadow_z[2] - shadow_origin[2], shadow_origin[2]};
-                    instance.shadow_transform_w = {
-                        shadow_x[3] - shadow_origin[3], shadow_y[3] - shadow_origin[3],
-                        shadow_z[3] - shadow_origin[3], shadow_origin[3]};
-                }
+                instance.world_transform_x = {
+                    transform.basis.x_axis.x, transform.basis.y_axis.x,
+                    transform.basis.z_axis.x, transform.origin.x};
+                instance.world_transform_y = {
+                    transform.basis.x_axis.y, transform.basis.y_axis.y,
+                    transform.basis.z_axis.y, transform.origin.y};
+                instance.world_transform_z = {
+                    transform.basis.x_axis.z, transform.basis.y_axis.z,
+                    transform.basis.z_axis.z, transform.origin.z};
                 math::Basis normal_basis;
                 try
                 {
@@ -714,10 +777,35 @@ namespace Wesd::rendering
                                                normal_basis.z_axis.y};
                 instance.normal_transform_z = {normal_basis.x_axis.z, normal_basis.y_axis.z,
                                                normal_basis.z_axis.z};
+                const std::uint32_t instance_index =
+                    static_cast<std::uint32_t>(draw_data.instances.size());
                 draw_data.instances.push_back(instance);
+                if (is_transparent)
+                {
+                    const math::Vector3 world_center = transform.xform(local_center);
+                    const math::Vector3 view_forward =
+                        p_camera == nullptr ? -backward : p_camera->forward();
+                    const float view_depth =
+                        p_camera == nullptr
+                            ? world_center.dot(view_forward)
+                            : (world_center - p_camera->position()).dot(view_forward);
+                    if (!std::isfinite(view_depth))
+                    {
+                        result.diagnostic =
+                            "Transparent draw sorting produced a non-finite view depth.";
+                        return result;
+                    }
+                    draw_data.transparent_draws.push_back(
+                        {batch_index, instance_index, view_depth});
+                }
             }
             draw_data.batches.push_back(batch);
         }
+
+        std::stable_sort(
+            draw_data.transparent_draws.begin(), draw_data.transparent_draws.end(),
+            [](const TransparentRenderDraw& p_left, const TransparentRenderDraw& p_right)
+            { return p_left.view_depth > p_right.view_depth; });
 
         const RenderSceneValidation validation = validate_render_scene_data(draw_data);
         if (!validation.succeeded())
@@ -803,18 +891,6 @@ namespace Wesd::rendering
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.clip_transform_w.begin(), instance.clip_transform_w.end(),
                              [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.shadow_transform_x.begin(),
-                             instance.shadow_transform_x.end(),
-                             [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.shadow_transform_y.begin(),
-                             instance.shadow_transform_y.end(),
-                             [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.shadow_transform_z.begin(),
-                             instance.shadow_transform_z.end(),
-                             [](float value) { return std::isfinite(value); }) ||
-                !std::all_of(instance.shadow_transform_w.begin(),
-                             instance.shadow_transform_w.end(),
-                             [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.normal_transform_x.begin(),
                              instance.normal_transform_x.end(),
                              [](float value) { return std::isfinite(value); }) ||
@@ -823,11 +899,54 @@ namespace Wesd::rendering
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.normal_transform_z.begin(),
                              instance.normal_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.world_transform_x.begin(),
+                             instance.world_transform_x.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.world_transform_y.begin(),
+                             instance.world_transform_y.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.world_transform_z.begin(),
+                             instance.world_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.world_transform_w.begin(),
+                             instance.world_transform_w.end(),
                              [](float value) { return std::isfinite(value); }))
             {
                 result.diagnostic = "Render scene contains a non-finite instance transform.";
                 return result;
             }
+        }
+
+        if (p_data.shadow_cascades.size() > directional_shadow_cascade_count)
+        {
+            result.diagnostic = "Render scene contains too many directional shadow cascades.";
+            return result;
+        }
+        float previous_split_far = 0.0f;
+        for (const RenderShadowCascade& cascade : p_data.shadow_cascades)
+        {
+            if (!std::all_of(cascade.transform_x.begin(), cascade.transform_x.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(cascade.transform_y.begin(), cascade.transform_y.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(cascade.transform_z.begin(), cascade.transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(cascade.transform_w.begin(), cascade.transform_w.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::isfinite(cascade.split_near) ||
+                !std::isfinite(cascade.split_far) ||
+                !std::isfinite(cascade.blend_start) ||
+                cascade.split_near < 0.0f ||
+                cascade.split_far <= cascade.split_near ||
+                cascade.blend_start < cascade.split_near ||
+                cascade.blend_start > cascade.split_far ||
+                cascade.split_near < previous_split_far)
+            {
+                result.diagnostic = "Render scene contains invalid directional shadow cascade data.";
+                return result;
+            }
+            previous_split_far = cascade.split_far;
         }
 
         for (const RenderBatch& batch : p_data.batches)
@@ -856,6 +975,29 @@ namespace Wesd::rendering
                 result.diagnostic = "Render scene batch index references a missing vertex.";
                 return result;
             }
+        }
+
+        float previous_transparent_depth = std::numeric_limits<float>::max();
+        for (const TransparentRenderDraw& draw : p_data.transparent_draws)
+        {
+            if (!std::isfinite(draw.view_depth) ||
+                draw.batch_index >= p_data.batches.size() ||
+                draw.instance_index >= p_data.instances.size() ||
+                draw.view_depth > previous_transparent_depth)
+            {
+                result.diagnostic =
+                    "Render scene contains invalid or unsorted transparent draw data.";
+                return result;
+            }
+            const RenderBatch& batch = p_data.batches[draw.batch_index];
+            if (draw.instance_index < batch.first_instance ||
+                draw.instance_index >= batch.first_instance + batch.instance_count)
+            {
+                result.diagnostic =
+                    "Transparent draw references an instance outside its material batch.";
+                return result;
+            }
+            previous_transparent_depth = draw.view_depth;
         }
 
         result.valid = true;

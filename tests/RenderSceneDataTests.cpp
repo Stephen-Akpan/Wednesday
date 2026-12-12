@@ -281,21 +281,53 @@ namespace Wesd::tests
                     "perspective camera did not preserve positive view-space depth");
         }
 
-        void prepares_alpha_mask_materials_and_rejects_invalid_cutoffs(const TestOptions&)
+        void prepares_blended_draws_back_to_front_and_validates_cutoffs(const TestOptions&)
         {
             assets::CpuStaticScene scene = make_triangle_scene();
+            scene.materials[0].alpha_mode = assets::CpuMaterial::AlphaMode::Blend;
+            assets::CpuSceneNode far_node;
+            far_node.local_transform.origin.z = -5.0f;
+            far_node.meshes = {0};
+            assets::CpuSceneNode near_node;
+            near_node.local_transform.origin.z = -2.0f;
+            near_node.meshes = {0};
+            scene.nodes = {near_node, far_node};
+            const rendering::Camera camera(
+                {}, 0.0f, 0.0f, math::pi * 0.5f, 0.1f, 10.0f);
+            const auto prepared_blended =
+                rendering::prepare_static_scene(scene, 1.0f, camera);
+            require(prepared_blended.succeeded(), prepared_blended.diagnostic);
+            require(prepared_blended.data->batches.size() == 1 &&
+                        prepared_blended.data->transparent_draws.size() == 2 &&
+                        std::abs(prepared_blended.data->transparent_draws[0].view_depth - 5.0f) <
+                            1.0e-5f &&
+                        std::abs(prepared_blended.data->transparent_draws[1].view_depth - 2.0f) <
+                            1.0e-5f,
+                    "blended instances were not submitted back-to-front");
+            require(rendering::validate_render_scene_data(*prepared_blended.data).succeeded(),
+                    "valid transparent draw ordering failed render-data validation");
+
+            scene.materials[0].alpha_mode = assets::CpuMaterial::AlphaMode::Opaque;
+            const auto prepared_opaque =
+                rendering::prepare_static_scene(scene, 1.0f, camera);
+            require(prepared_opaque.succeeded(), prepared_opaque.diagnostic);
+            require(prepared_opaque.data->transparent_draws.empty() &&
+                        prepared_opaque.data->batches[0].instance_count == 2,
+                    "opaque instances were moved into the transparent draw list");
+
             scene.materials[0].alpha_mode = assets::CpuMaterial::AlphaMode::Mask;
             scene.materials[0].alpha_cutoff = 0.25f;
-            const auto prepared = rendering::prepare_static_scene(scene, 1.0f);
+            const auto prepared = rendering::prepare_static_scene(scene, 1.0f, camera);
             require(prepared.succeeded(), prepared.diagnostic);
             require(prepared.data->batches[0].material_index == 0 &&
+                        prepared.data->transparent_draws.empty() &&
                         std::none_of(prepared.data->warnings.begin(), prepared.data->warnings.end(),
                                      [](const std::string& warning)
                                      { return warning.find("alpha") != std::string::npos; }),
-                    "alpha-mask material was reported as unsupported");
+                    "alpha-mask material was moved into the transparent draw list");
 
             scene.materials[0].alpha_cutoff = 1.5f;
-            const auto invalid = rendering::prepare_static_scene(scene, 1.0f);
+            const auto invalid = rendering::prepare_static_scene(scene, 1.0f, camera);
             require(!invalid.succeeded() &&
                         invalid.diagnostic.find("alpha cutoff") != std::string::npos,
                     "invalid alpha-mask cutoff was accepted");
@@ -344,26 +376,40 @@ namespace Wesd::tests
             require(prepared.succeeded(), prepared.diagnostic);
             require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
                     "directional light produced invalid shadow transforms");
+            require(prepared.data->shadow_cascades.size() == 1,
+                    "orthographic view did not retain its fitted single shadow map");
 
             const rendering::RenderInstance& instance = prepared.data->instances.front();
+            const rendering::RenderShadowCascade& cascade =
+                prepared.data->shadow_cascades.front();
             for (const rendering::RenderVertex& vertex : prepared.data->vertices)
             {
-                const float x = vertex.position[0] * instance.shadow_transform_x[0] +
-                                vertex.position[1] * instance.shadow_transform_x[1] +
-                                vertex.position[2] * instance.shadow_transform_x[2] +
-                                instance.shadow_transform_x[3];
-                const float y = vertex.position[0] * instance.shadow_transform_y[0] +
-                                vertex.position[1] * instance.shadow_transform_y[1] +
-                                vertex.position[2] * instance.shadow_transform_y[2] +
-                                instance.shadow_transform_y[3];
-                const float z = vertex.position[0] * instance.shadow_transform_z[0] +
-                                vertex.position[1] * instance.shadow_transform_z[1] +
-                                vertex.position[2] * instance.shadow_transform_z[2] +
-                                instance.shadow_transform_z[3];
-                const float w = vertex.position[0] * instance.shadow_transform_w[0] +
-                                vertex.position[1] * instance.shadow_transform_w[1] +
-                                vertex.position[2] * instance.shadow_transform_w[2] +
-                                instance.shadow_transform_w[3];
+                const std::array<float, 4> local_position{
+                    vertex.position[0], vertex.position[1], vertex.position[2], 1.0f};
+                const auto transform_local =
+                    [&](const std::array<float, 4>& p_transform)
+                {
+                    return local_position[0] * p_transform[0] +
+                           local_position[1] * p_transform[1] +
+                           local_position[2] * p_transform[2] +
+                           local_position[3] * p_transform[3];
+                };
+                const std::array<float, 4> world_position{
+                    transform_local(instance.world_transform_x),
+                    transform_local(instance.world_transform_y),
+                    transform_local(instance.world_transform_z),
+                    transform_local(instance.world_transform_w)};
+                const auto project = [&](const std::array<float, 4>& p_transform)
+                {
+                    return world_position[0] * p_transform[0] +
+                           world_position[1] * p_transform[1] +
+                           world_position[2] * p_transform[2] +
+                           world_position[3] * p_transform[3];
+                };
+                const float x = project(cascade.transform_x);
+                const float y = project(cascade.transform_y);
+                const float z = project(cascade.transform_z);
+                const float w = project(cascade.transform_w);
                 require(std::abs(x) <= 1.0f && std::abs(y) <= 1.0f &&
                             z >= 0.0f && z <= 1.0f && w == 1.0f,
                         "vertical directional light produced an invalid shadow clip point");
@@ -381,17 +427,29 @@ namespace Wesd::tests
         {
             const assets::CpuStaticScene scene = make_triangle_scene();
             const math::Vector3 shadow_direction{0.0f, -1.0f, 0.0f};
-            const float texel_world_size =
-                rendering::directional_shadow_coverage /
-                static_cast<float>(rendering::directional_shadow_map_resolution);
-            rendering::Camera camera(
-                {-texel_world_size * 0.49f, 0.0f, 0.0f}, 0.0f, 0.0f);
+            rendering::Camera camera({}, 0.0f, 0.0f);
             const auto first = rendering::prepare_static_scene(
                 scene, 1.0f, camera, shadow_direction);
             require(first.succeeded(), first.diagnostic);
+            require(first.data->shadow_cascades.size() ==
+                        rendering::directional_shadow_cascade_count,
+                    "perspective view did not prepare the configured shadow cascades");
             const float first_center_x =
-                first.data->instances.front().shadow_transform_x[3];
+                first.data->shadow_cascades.front().transform_x[3];
             require(std::abs(first_center_x) < 1.0e-6f,
+                    "centered camera produced an off-center shadow projection");
+            const float half_height = std::abs(
+                1.0f / first.data->shadow_cascades.front().transform_x[0]);
+            const float texel_world_size =
+                2.0f * half_height /
+                static_cast<float>(rendering::directional_shadow_map_resolution);
+            camera.set_position({-texel_world_size * 0.49f, 0.0f, 0.0f});
+            const auto sub_texel = rendering::prepare_static_scene(
+                scene, 1.0f, camera, shadow_direction);
+            require(sub_texel.succeeded(), sub_texel.diagnostic);
+            require(std::abs(
+                        sub_texel.data->shadow_cascades.front().transform_x[3] -
+                        first_center_x) < 1.0e-6f,
                     "sub-texel camera motion shifted the stabilized shadow projection");
 
             camera.set_position({-texel_world_size * 0.51f, 0.0f, 0.0f});
@@ -399,12 +457,56 @@ namespace Wesd::tests
                 scene, 1.0f, camera, shadow_direction);
             require(second.succeeded(), second.diagnostic);
             const float second_center_x =
-                second.data->instances.front().shadow_transform_x[3];
+                second.data->shadow_cascades.front().transform_x[3];
             require(std::abs(second_center_x + 2.0f /
                                                    static_cast<float>(
                                                        rendering::directional_shadow_map_resolution)) <
                         1.0e-6f,
                     "shadow projection did not move by one texel after crossing a snap boundary");
+            require(half_height > 0.0f &&
+                        first.data->shadow_cascades[0].split_far <
+                            first.data->shadow_cascades[1].split_far &&
+                        first.data->shadow_cascades[1].split_far <
+                            first.data->shadow_cascades[2].split_far,
+                    "cascade coverage or practical split ordering is invalid");
+
+            for (std::size_t cascade_index = 0;
+                 cascade_index < first.data->shadow_cascades.size(); ++cascade_index)
+            {
+                const rendering::RenderShadowCascade& cascade =
+                    first.data->shadow_cascades[cascade_index];
+                const float frustum_near =
+                    cascade_index == 0
+                        ? camera.near_clip()
+                        : first.data->shadow_cascades[cascade_index - 1].blend_start;
+                for (float distance : {frustum_near, cascade.split_far})
+                {
+                    const math::Vector3 center =
+                        camera.position() + camera.forward() * distance;
+                    const float frustum_half_height =
+                        distance * std::tan(camera.vertical_fov_radians() * 0.5f);
+                    for (float vertical_sign : {-1.0f, 1.0f})
+                    {
+                        for (float horizontal_sign : {-1.0f, 1.0f})
+                        {
+                            const math::Vector3 corner =
+                                center + camera.right() *
+                                             (horizontal_sign * frustum_half_height) +
+                                camera.up() * (vertical_sign * frustum_half_height);
+                            const auto project =
+                                [&](const std::array<float, 4>& p_transform)
+                            {
+                                return corner.x * p_transform[0] +
+                                       corner.y * p_transform[1] +
+                                       corner.z * p_transform[2] + p_transform[3];
+                            };
+                            require(std::abs(project(cascade.transform_x)) <= 1.001f &&
+                                        std::abs(project(cascade.transform_y)) <= 1.001f,
+                                    "cascade bounds do not cover the overlapping camera frustum");
+                        }
+                    }
+                }
+            }
         }
 
         void validates_metallic_roughness_material_inputs(const TestOptions&)
@@ -447,8 +549,8 @@ namespace Wesd::tests
                            prepares_scene_for_changed_and_rejects_invalid_views});
         r_tests.push_back({"render-data", "perspective-camera",
                            prepares_perspective_camera_clip_transforms});
-        r_tests.push_back({"render-data", "alpha-mask-material",
-                           prepares_alpha_mask_materials_and_rejects_invalid_cutoffs});
+        r_tests.push_back({"render-data", "alpha-blended-draw-ordering",
+                           prepares_blended_draws_back_to_front_and_validates_cutoffs});
         r_tests.push_back({"render-data", "directional-light-validation",
                            validates_directional_light_inputs});
         r_tests.push_back({"render-data", "directional-shadow-transforms",

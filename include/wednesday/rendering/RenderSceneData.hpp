@@ -19,9 +19,9 @@ namespace Wesd::rendering
 {
     inline constexpr std::size_t max_directional_lights = 4;
     inline constexpr std::size_t max_shadow_casting_directional_lights = 1;
+    inline constexpr std::size_t directional_shadow_cascade_count = 3;
     inline constexpr std::uint32_t directional_shadow_map_resolution = 2048;
-    inline constexpr float directional_shadow_coverage = 24.0f;
-    inline constexpr float directional_shadow_depth_range = 40.0f;
+    inline constexpr float directional_shadow_distance = 200.0f;
 
     struct DirectionalLight
     {
@@ -54,10 +54,10 @@ namespace Wesd::rendering
         std::array<float, 3> normal_transform_x{1.0f, 0.0f, 0.0f};
         std::array<float, 3> normal_transform_y{0.0f, 1.0f, 0.0f};
         std::array<float, 3> normal_transform_z{0.0f, 0.0f, 1.0f};
-        std::array<float, 4> shadow_transform_x{};
-        std::array<float, 4> shadow_transform_y{};
-        std::array<float, 4> shadow_transform_z{};
-        std::array<float, 4> shadow_transform_w{0.0f, 0.0f, 0.0f, 1.0f};
+        std::array<float, 4> world_transform_x{1.0f, 0.0f, 0.0f, 0.0f};
+        std::array<float, 4> world_transform_y{0.0f, 1.0f, 0.0f, 0.0f};
+        std::array<float, 4> world_transform_z{0.0f, 0.0f, 1.0f, 0.0f};
+        std::array<float, 4> world_transform_w{0.0f, 0.0f, 0.0f, 1.0f};
     };
 
     struct RenderBatch
@@ -71,12 +71,32 @@ namespace Wesd::rendering
         std::optional<std::size_t> material_index;
     };
 
+    struct RenderShadowCascade
+    {
+        std::array<float, 4> transform_x{};
+        std::array<float, 4> transform_y{};
+        std::array<float, 4> transform_z{};
+        std::array<float, 4> transform_w{0.0f, 0.0f, 0.0f, 1.0f};
+        float split_near = 0.0f;
+        float split_far = 0.0f;
+        float blend_start = 0.0f;
+    };
+
+    struct TransparentRenderDraw
+    {
+        std::uint32_t batch_index = 0;
+        std::uint32_t instance_index = 0;
+        float view_depth = 0.0f;
+    };
+
     struct RenderSceneData
     {
         std::vector<RenderVertex> vertices;
         std::vector<std::uint32_t> indices;
         std::vector<RenderInstance> instances;
         std::vector<RenderBatch> batches;
+        std::vector<RenderShadowCascade> shadow_cascades;
+        std::vector<TransparentRenderDraw> transparent_draws;
         std::vector<std::string> warnings;
     };
 

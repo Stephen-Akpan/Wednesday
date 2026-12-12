@@ -5,13 +5,17 @@
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
-and Vulkan. Debug and Release CTest each pass 23/23. The cube-over-floor
-shadow fixture has pixel-level GPU output checks on both backends. Optional
-Radiance HDR equirectangular environment maps now contribute roughness-mip
-reflections and coarse diffuse ambient lighting; D3D12 and Vulkan TestApp
-integrations exercise the metallic shadow fixture. The current reflection
-prefilter is an approximation, not complete specular IBL. Pixel-level Sponza
-material output and manual interactive controls remain unverified.
+and Vulkan. Debug and Release CTest each pass 25/25. The cube-over-floor shadow fixture
+has pixel-level GPU output checks on both backends. Perspective views now use
+three stabilized directional-shadow cascades with transition blending;
+orthographic views retain a fitted single map. Alpha-blended materials use
+back-to-front draws, straight-alpha blending, and disabled depth writes. The
+alpha fixture checks captured intermediate-color pixels on D3D12 and Vulkan.
+Optional Radiance HDR equirectangular environment maps contribute roughness-mip
+reflections and coarse diffuse ambient lighting; the current reflection
+prefilter remains an approximation, not complete specular IBL. Normal maps,
+pixel-level Sponza material output, and manual interactive controls remain
+unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -156,12 +160,13 @@ Document unsupported inputs and color-space conversion.
 **Current status:** base-color factors and sRGB textures are uploaded and
 sampled; metallic/roughness factors and packed linear G/B textures are imported
 and shaded with direct directional-light Cook-Torrance/GGX BRDF; glTF min/mag
-filtering and U/V wrap modes are retained; opaque and alpha-mask rendering are
-implemented. Sponza is now used by the renderer, benchmark, sandbox, and TestApp
-GPU integrations on D3D12 and Vulkan. Normal maps, alpha blend, and pixel-level
-Sponza material verification remain outstanding. The initial environment-map
-reflection path and supported Radiance HDR workflow are described in
-[`ENVIRONMENT_MAP_DESIGN.md`](ENVIRONMENT_MAP_DESIGN.md).
+filtering and U/V wrap modes are retained; opaque, alpha-mask, and alpha-blend
+rendering are implemented. Blended draws are sorted back-to-front, use
+straight-alpha blending, and do not write depth. Sponza is used by the
+renderer, benchmark, sandbox, and TestApp GPU integrations on D3D12 and Vulkan.
+Normal maps and pixel-level Sponza material verification remain outstanding.
+The initial environment-map reflection path and supported Radiance HDR workflow
+are described in [`ENVIRONMENT_MAP_DESIGN.md`](ENVIRONMENT_MAP_DESIGN.md).
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -208,17 +213,16 @@ Add Forward+ tiled light culling after scenes and benchmarks demonstrate that
 the simpler light path is a bottleneck. Select tile size, limits, and fallback
 behavior from measurements and documented GPU constraints.
 
-**Current status:** one directional light can cast shadows through a
-2048 x 2048 depth map with 3 x 3 PCF. Perspective cameras use a
-texel-stabilized 24 x 24 world-unit coverage and 40-unit depth range; other
-views fit the map to the transformed scene. The depth pass respects alpha-mask
-materials; blended alpha continues to use the renderer's opaque fallback.
-Multiple shadow-casting lights are rejected explicitly. Bounded Sponza GPU
-integrations verify draw submission on D3D12 and Vulkan. The cube-over-floor
-TestApp integration checks broad shadow-map depth coverage, visible floor and
-cube pixels, and a compact shadow in the final frame on both backends.
-Cascades, point/spot shadows, Sponza pixel-level checks, and visual tuning of
-bias and acne remain outstanding.
+**Current status:** one directional light can cast shadows through three
+2048 x 2048 depth-array slices with 3 x 3 PCF. Perspective cameras use
+practical logarithmic/uniform splits capped at 200 world units or the camera
+far clip, with texel-stabilized per-cascade bounds and transition blending.
+Orthographic views fit one map to the transformed scene. The depth pass
+respects alpha-mask materials; blended materials are transparent and do not
+cast shadows. Multiple shadow-casting lights are rejected explicitly.
+Bounded Sponza GPU integrations and cube-over-floor pixel checks pass on
+D3D12 and Vulkan. Manual cascade seam, bias, and acne tuning, point/spot
+shadows, and Sponza pixel-level checks remain outstanding.
 
 **Exit gate:** inspect shadow coverage and bias on representative scenes, add
 pixel-level or equivalent output verification where practical, and benchmark

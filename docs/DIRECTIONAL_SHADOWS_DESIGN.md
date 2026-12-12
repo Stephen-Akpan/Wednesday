@@ -6,17 +6,21 @@
   shadow implementation supports at most one shadow-casting directional light;
   invalid multiple-caster configurations fail validation rather than silently
   selecting a light.
-- Render one fixed-resolution (2048 x 2048) orthographic shadow map. For
-  perspective cameras, use a texel-stabilized 24 x 24 world-unit coverage
-  centered on the camera and a 40-unit depth range; without a perspective
-  camera, fit the map to the transformed static scene. Use a stable light-space
-  basis, a small normalized-depth bias, and a 3 x 3 PCF filter. Cascades,
-  point/spot shadows, and a configurable shadow quality UI are out of scope.
-- Carry the light-space clip transform per prepared instance alongside the
-  existing camera transform. The same transform drives both the depth-only
-  pass and shadow lookups in the material pass.
-- Preserve alpha-mask cutouts in the depth pass; blended materials continue
-  to follow the renderer's existing opaque fallback.
+- Render three 2048 x 2048 depth-array slices for perspective cameras, using
+  practical logarithmic/uniform splits over the nearer of the camera far clip
+  and 200 world units. Fit each slice to its camera-frustum segment, extending
+  each slice into the previous split's 10% transition interval. Stabilize its
+  light-space center to texels and blend into the next slice over that interval.
+  Orthographic views retain one scene-fitted map.
+- Use a stable light-space basis, scene-fitted depth range, normalized-depth
+  bias, and 3 x 3 PCF. Support only one directional shadow caster; point/spot
+  shadows and configurable quality controls remain out of scope.
+- Carry per-instance world transforms and per-view cascade transforms in the
+  prepared render data. Use the same cascade matrix for the depth-only pass and
+  receiver lookup.
+- Preserve alpha-mask cutouts in the depth pass. Alpha-blended materials are
+  sorted back-to-front, blended with depth testing and no depth writes, and do
+  not cast shadows.
 - Expose shadow draw counts in renderer results so backend integration tests
   can verify that the extra pass submitted geometry.
 
@@ -38,9 +42,12 @@ not scene-serialized properties.
 ## Verification
 
 - Headless tests cover shadow transform fitting, texel stabilization, vertical
-  light directions, invalid light directions, and the one-caster limit.
+  light directions, practical cascade split ordering, the orthographic
+  fallback, invalid light directions, and the one-caster limit.
 - Build and run bounded Sponza and cube-over-floor TestApp integrations on
-  D3D12 and Vulkan, asserting main-frame completion and shadow draw submission.
-- Keep existing renderer and sandbox integrations without shadow casters
-  passing. Manually inspect shadow coverage, bias, and acne on both scenes;
-  draw-submission tests do not establish pixel-level shadow quality.
+  D3D12 and Vulkan, asserting main-frame completion and all three shadow
+  passes. The cube-over-floor capture checks the first cascade and final frame.
+- Exercise an imported alpha-blend fixture on both backends and verify its
+  captured intermediate-color pixels. Manually inspect cascade transitions,
+  shadow coverage, bias, acne, and overlapping transparent materials;
+  automated checks do not establish general visual quality.

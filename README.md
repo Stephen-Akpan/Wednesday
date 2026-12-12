@@ -29,9 +29,11 @@ and its games is not a goal.
 - **Initial lighting:** glTF metallic/roughness factors and packed G/B texture
   channels are shaded with a Cook-Torrance/GGX direct-light model and up to
   four directional lights. Base-color images are sampled as sRGB; packed
-  material data is sampled linearly. One directional light can cast shadows
-  using a fitted depth map and PCF. Cascades, environment reflections, normal
-  maps, and alpha blending remain unsupported.
+  material data is sampled linearly. One directional light can cast
+  three-cascade perspective shadows or one scene-fitted orthographic shadow
+  map. Alpha-blended materials are depth-sorted and composited with
+  straight-alpha blending. Optional HDR environment reflections are supported;
+  normal maps remain unsupported.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
@@ -39,10 +41,11 @@ and its games is not a goal.
   scene upload payloads.
 
 The initial lighting path supports direct directional-light specular and
-diffuse response; environment-map reflections, normal maps, alpha blending,
-animation, skinning, cascaded shadows, and editor features remain unsupported.
-See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining
-work.
+diffuse response, alpha-mask and sorted alpha-blend materials, three cascaded
+directional shadow maps for perspective views, and optional HDR environment
+reflections. Normal maps, animation, skinning, and editor features remain
+unsupported. See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope
+and remaining work.
 
 ## Build and test
 
@@ -130,6 +133,11 @@ frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
 `final-render.bmp` after the first rendered frame. With `--shadow-test`, add
 `--verify-shadow-output` to assert broad depth-map coverage, visible floor and
 cube materials, and a compact shadow in the captured pixels.
+To test alpha blending, run
+`TestApp --scene .\tests\fixtures\alpha_blend.gltf --capture-shadow .\build\alpha-capture --verify-alpha-output`.
+Perspective views render three stabilized shadow cascades; orthographic views
+use a scene-fitted single map. Alpha-blended materials are sorted
+back-to-front, do not write depth, and do not cast shadows.
 Pass `--environment-map .\tests\fixtures\studio_small_09_2k.hdr` to enable
 HDR environment reflections; when combined with `--shadow-test`, the cube is
 made metallic to make the reflections easier to inspect.
