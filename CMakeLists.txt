@@ -316,6 +316,21 @@ if(BUILD_TESTING)
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
+                NAME wednesday-test-app-normal-map-${backend}-integration
+                COMMAND TestApp
+                    --scene "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cube_-_normal_map_test.glb"
+                    --backend ${backend}
+                    --frames 2
+                    --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/normal-map-${backend}"
+                    --verify-normal-output)
+            set_tests_properties(
+                wednesday-test-app-normal-map-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;normal-map;${backend}"
+                    PASS_REGULAR_EXPRESSION "Normal-map output checks passed"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
                 NAME wednesday-test-app-shadow-fixture-${backend}-integration
                 COMMAND TestApp
                     --shadow-test

@@ -183,6 +183,7 @@ namespace Wesd::assets
                 if (!std::isfinite(material.metallic) ||
                     !std::isfinite(material.roughness) ||
                     !std::isfinite(material.alpha_cutoff) ||
+                    !std::isfinite(material.normal_scale) ||
                     material.metallic < 0.0f || material.metallic > 1.0f ||
                     material.roughness < 0.0f || material.roughness > 1.0f ||
                     material.alpha_cutoff < 0.0f || material.alpha_cutoff > 1.0f)
@@ -201,6 +202,13 @@ namespace Wesd::assets
                     if (p_scene.images[*material.metallic_roughness_image].channels < 3)
                         return "material metallic-roughness image must have RGB channels";
                 }
+                if (material.normal_image)
+                {
+                    if (*material.normal_image >= p_scene.images.size())
+                        return "material normal image index is outside the image array";
+                    if (p_scene.images[*material.normal_image].channels < 3)
+                        return "material normal image must have RGB channels";
+                }
                 const auto valid_sampler = [](const CpuTextureSampler& p_sampler)
                 {
                     return (p_sampler.min_filter == CpuTextureFilter::Nearest ||
@@ -215,7 +223,8 @@ namespace Wesd::assets
                             p_sampler.wrap_t == CpuTextureAddressMode::ClampToEdge);
                 };
                 if (!valid_sampler(material.base_color_sampler) ||
-                    !valid_sampler(material.metallic_roughness_sampler))
+                    !valid_sampler(material.metallic_roughness_sampler) ||
+                    !valid_sampler(material.normal_sampler))
                 {
                     return "material texture sampler contains an invalid mode";
                 }

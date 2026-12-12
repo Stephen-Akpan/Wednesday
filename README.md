@@ -32,8 +32,9 @@ and its games is not a goal.
   material data is sampled linearly. One directional light can cast
   three-cascade perspective shadows or one scene-fitted orthographic shadow
   map. Alpha-blended materials are depth-sorted and composited with
-  straight-alpha blending. Optional HDR environment reflections are supported;
-  normal maps remain unsupported.
+  straight-alpha blending. glTF tangent-space normal maps are sampled in
+  linear space with a derivative-built tangent frame. Optional HDR environment
+  reflections are supported.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
@@ -43,9 +44,9 @@ and its games is not a goal.
 The initial lighting path supports direct directional-light specular and
 diffuse response, alpha-mask and sorted alpha-blend materials, three cascaded
 directional shadow maps for perspective views, and optional HDR environment
-reflections. Normal maps, animation, skinning, and editor features remain
-unsupported. See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope
-and remaining work.
+reflections. Normal maps use `TEXCOORD_0` with per-fragment tangent frames.
+Animation, skinning, and editor features remain unsupported. See the
+[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining work.
 
 ## Build and test
 
@@ -135,6 +136,10 @@ frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
 cube materials, and a compact shadow in the captured pixels.
 To test alpha blending, run
 `TestApp --scene .\tests\fixtures\alpha_blend.gltf --capture-shadow .\build\alpha-capture --verify-alpha-output`.
+To check normal-map lighting, run
+`TestApp --scene .\tests\fixtures\cube_-_normal_map_test.glb --capture-shadow .\build\normal-map-capture --verify-normal-output`.
+The cube fixture is “Cube - Normal map test” by MrTomas, licensed CC BY 4.0:
+https://sketchfab.com/3d-models/cube-normal-map-test-3c0b79b9e3b5433991d5074a6a80241c.
 Perspective views render three stabilized shadow cascades; orthographic views
 use a scene-fitted single map. Alpha-blended materials are sorted
 back-to-front, do not write depth, and do not cast shadows.

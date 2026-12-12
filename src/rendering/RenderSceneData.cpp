@@ -325,11 +325,12 @@ namespace Wesd::rendering
                 const assets::CpuMaterial& material = p_scene.materials[*mesh.material_index];
                 if (!valid_color(material.base_color) ||
                     !valid_factor(material.alpha_cutoff) ||
-                    !valid_factor(material.metallic) || !valid_factor(material.roughness))
+                    !valid_factor(material.metallic) || !valid_factor(material.roughness) ||
+                    !std::isfinite(material.normal_scale))
                 {
                     result.diagnostic =
-                        "Material base color, metallic, roughness, and alpha cutoff must be "
-                        "finite and in [0, 1].";
+                        "Material factors must be finite and base color, metallic, roughness, "
+                        "and alpha cutoff must be in [0, 1].";
                     return result;
                 }
                 if (!valid_filter(material.base_color_sampler.min_filter) ||
@@ -339,7 +340,11 @@ namespace Wesd::rendering
                     !valid_filter(material.metallic_roughness_sampler.min_filter) ||
                     !valid_filter(material.metallic_roughness_sampler.mag_filter) ||
                     !valid_address_mode(material.metallic_roughness_sampler.wrap_s) ||
-                    !valid_address_mode(material.metallic_roughness_sampler.wrap_t))
+                    !valid_address_mode(material.metallic_roughness_sampler.wrap_t) ||
+                    !valid_filter(material.normal_sampler.min_filter) ||
+                    !valid_filter(material.normal_sampler.mag_filter) ||
+                    !valid_address_mode(material.normal_sampler.wrap_s) ||
+                    !valid_address_mode(material.normal_sampler.wrap_t))
                 {
                     result.diagnostic = "Material texture sampler contains an invalid mode.";
                     return result;
@@ -371,6 +376,22 @@ namespace Wesd::rendering
                     {
                         result.diagnostic =
                             "Material metallic-roughness image must have valid RGB data.";
+                        return result;
+                    }
+                }
+                if (material.normal_image)
+                {
+                    if (*material.normal_image >= p_scene.images.size())
+                    {
+                        result.diagnostic =
+                            "Material normal image index is outside the image array.";
+                        return result;
+                    }
+                    const assets::CpuImage& image = p_scene.images[*material.normal_image];
+                    if (!valid_image(image) || image.channels < 3)
+                    {
+                        result.diagnostic =
+                            "Material normal image must have valid RGB data.";
                         return result;
                     }
                 }

@@ -26,9 +26,11 @@ namespace Wesd::tests
                 bool p_block = false,
                 bool p_throw = false,
                 bool p_malformed = false,
-                bool p_invalid_metallic_roughness = false)
+                bool p_invalid_metallic_roughness = false,
+                bool p_invalid_normal_image = false)
                 : m_block(p_block), m_throw(p_throw), m_malformed(p_malformed),
-                  m_invalid_metallic_roughness(p_invalid_metallic_roughness)
+                  m_invalid_metallic_roughness(p_invalid_metallic_roughness),
+                  m_invalid_normal_image(p_invalid_normal_image)
             {
             }
 
@@ -67,6 +69,12 @@ namespace Wesd::tests
                 {
                     scene.materials.emplace_back();
                     scene.materials.back().metallic_roughness_image = 0;
+                }
+                if (m_invalid_normal_image)
+                {
+                    scene.images.push_back({ "two-channel-normal", 1, 1, 2, {128, 255} });
+                    scene.materials.emplace_back();
+                    scene.materials.back().normal_image = 0;
                 }
                 {
                     std::lock_guard<std::mutex> lock(m_mutex);
@@ -112,6 +120,7 @@ namespace Wesd::tests
             const bool m_throw;
             const bool m_malformed;
             const bool m_invalid_metallic_roughness;
+            const bool m_invalid_normal_image;
             mutable std::mutex m_mutex;
             std::condition_variable m_condition;
             std::size_t m_calls = 0;
@@ -332,6 +341,26 @@ namespace Wesd::tests
                 invalid.error()->stage == "validate",
                 "metallic-roughness image validation error was not retained");
         }
+
+        void asset_pipeline_rejects_invalid_normal_image(
+            const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(1, 8, logger);
+            auto importer = std::make_shared<TestImporter>(
+                false, false, false, false, true);
+            assets::AssetPipeline pipeline(workers, importer, 2);
+
+            auto invalid =
+                pipeline.request_static_scene("content/invalid-normal.glb");
+            require(pump_until(pipeline, invalid, assets::AssetState::Failed),
+                "material with a two-channel normal image was published");
+            require(invalid.error() &&
+                invalid.error()->code == assets::AssetErrorCode::InvalidAsset &&
+                invalid.error()->stage == "validate",
+                "normal image validation error was not retained");
+        }
     }
 
     void register_asset_pipeline_tests(std::vector<TestCase>& r_tests)
@@ -349,5 +378,7 @@ namespace Wesd::tests
             asset_pipeline_reports_stopped_workers_and_shuts_down_cooperatively });
         r_tests.push_back({ "assets", "invalid-metallic-roughness-image",
             asset_pipeline_rejects_invalid_metallic_roughness_image });
+        r_tests.push_back({ "assets", "invalid-normal-image",
+            asset_pipeline_rejects_invalid_normal_image });
     }
 }

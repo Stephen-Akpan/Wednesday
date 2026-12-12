@@ -511,6 +511,8 @@ Texture2D BaseColorTexture;
 SamplerState BaseColorSampler;
 Texture2D MetallicRoughnessTexture;
 SamplerState MetallicRoughnessSampler;
+Texture2D NormalTexture;
+SamplerState NormalSampler;
 Texture2D<float4> EnvironmentMap;
 SamplerState EnvironmentSampler;
 
@@ -521,6 +523,9 @@ cbuffer MaterialConstants
     uint AlphaMode;
     float MetallicFactor;
     float RoughnessFactor;
+    float NormalScale;
+    uint NormalTextureEnabled;
+    float2 MaterialPadding;
 };
 
 struct DirectionalLight
@@ -557,6 +562,45 @@ float2 EnvironmentUv(float3 Direction)
     Direction = normalize(Direction);
     return float2(atan2(Direction.z, Direction.x) / (2.0 * Pi) + 0.5,
                   0.5 - asin(clamp(Direction.y, -1.0, 1.0)) / Pi);
+}
+
+float3 ApplyNormalMap(float3 GeometricNormal, float3 WorldPosition, float2 TexCoord)
+{
+    const float3 EncodedNormal = NormalTexture.Sample(NormalSampler, TexCoord).xyz;
+    float3 TangentNormal = EncodedNormal * 2.0 - 1.0;
+    TangentNormal.xy *= NormalScale;
+    const float TangentNormalLengthSquared = dot(TangentNormal, TangentNormal);
+    if (TangentNormalLengthSquared <= 0.00000001)
+        return GeometricNormal;
+    TangentNormal *= rsqrt(TangentNormalLengthSquared);
+
+    const float3 PositionDx = ddx(WorldPosition);
+    const float3 PositionDy = ddy(WorldPosition);
+    const float2 TexCoordDx = ddx(TexCoord);
+    const float2 TexCoordDy = ddy(TexCoord);
+    const float Determinant = TexCoordDx.x * TexCoordDy.y -
+                              TexCoordDx.y * TexCoordDy.x;
+    if (abs(Determinant) <= 0.00000001)
+        return GeometricNormal;
+
+    const float InverseDeterminant = 1.0 / Determinant;
+    float3 Tangent = (PositionDx * TexCoordDy.y - PositionDy * TexCoordDx.y) *
+                     InverseDeterminant;
+    float3 Bitangent = (PositionDy * TexCoordDx.x - PositionDx * TexCoordDy.x) *
+                       InverseDeterminant;
+    Tangent -= GeometricNormal * dot(GeometricNormal, Tangent);
+    const float TangentLengthSquared = dot(Tangent, Tangent);
+    if (TangentLengthSquared <= 0.00000001)
+        return GeometricNormal;
+    Tangent *= rsqrt(TangentLengthSquared);
+    Bitangent -= GeometricNormal * dot(GeometricNormal, Bitangent);
+    Bitangent -= Tangent * dot(Tangent, Bitangent);
+    const float Handedness = dot(cross(GeometricNormal, Tangent), Bitangent) < 0.0
+                                 ? -1.0
+                                 : 1.0;
+    Bitangent = normalize(cross(GeometricNormal, Tangent)) * Handedness;
+    return normalize(Tangent * TangentNormal.x + Bitangent * TangentNormal.y +
+                     GeometricNormal * TangentNormal.z);
 }
 
 float SampleShadowCascade(float3 WorldPosition, uint CascadeIndex)
@@ -630,6 +674,8 @@ void main(in PSInput Input, out PSOutput Output)
 
     const float Pi = 3.14159265359;
     float3 Normal = normalize(Input.Normal);
+    if (NormalTextureEnabled != 0)
+        Normal = ApplyNormalMap(Normal, Input.WorldPosition, Input.TexCoord);
     float3 View = normalize(ViewDirection.xyz);
     float4 MetallicRoughness =
         MetallicRoughnessTexture.Sample(MetallicRoughnessSampler, Input.TexCoord);
@@ -972,8 +1018,11 @@ void main(in PSInput Input)
             std::uint32_t alpha_mode = 0;
             float metallic_factor = 1.0f;
             float roughness_factor = 1.0f;
+            float normal_scale = 1.0f;
+            std::uint32_t normal_texture_enabled = 0;
+            std::array<std::uint32_t, 2> padding{};
         };
-        static_assert(sizeof(MaterialConstants) == 32);
+        static_assert(sizeof(MaterialConstants) == 48);
 
         struct alignas(16) GpuDirectionalLight
         {
@@ -1023,6 +1072,7 @@ void main(in PSInput Input)
             Diligent::RefCntAutoPtr<Diligent::IBuffer> constants;
             Diligent::RefCntAutoPtr<Diligent::ISampler> sampler;
             Diligent::RefCntAutoPtr<Diligent::ISampler> metallic_roughness_sampler;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> normal_sampler;
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> binding;
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> transparent_binding;
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> shadow_binding;
@@ -1497,6 +1547,8 @@ void main(in PSInput Input)
             const assets::CpuTextureSampler& p_base_color_sampler,
             Diligent::ITextureView* p_metallic_roughness_view,
             const assets::CpuTextureSampler& p_metallic_roughness_sampler,
+            Diligent::ITextureView* p_normal_view,
+            const assets::CpuTextureSampler& p_normal_sampler,
             Diligent::IBuffer* p_lighting_constants,
             Diligent::ITextureView* p_shadow_map_view,
             Diligent::ISampler* p_shadow_sampler,
@@ -1530,7 +1582,8 @@ void main(in PSInput Input)
             if (!create_sampler(p_base_color_sampler, r_resources.sampler, "base-color") ||
                 !create_sampler(p_metallic_roughness_sampler,
                                 r_resources.metallic_roughness_sampler,
-                                "metallic-roughness"))
+                                "metallic-roughness") ||
+                !create_sampler(p_normal_sampler, r_resources.normal_sampler, "normal"))
                 return false;
 
             MaterialConstants constants;
@@ -1540,6 +1593,8 @@ void main(in PSInput Input)
                 constants.alpha_cutoff = p_material->alpha_cutoff;
                 constants.metallic_factor = p_material->metallic;
                 constants.roughness_factor = p_material->roughness;
+                constants.normal_scale = p_material->normal_scale;
+                constants.normal_texture_enabled = p_material->normal_image ? 1u : 0u;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:
@@ -1589,6 +1644,12 @@ void main(in PSInput Input)
             auto* metallic_roughness_sampler_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "MetallicRoughnessSampler");
+            auto* normal_texture_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "NormalTexture");
+            auto* normal_sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "NormalSampler");
             auto* lighting_constants_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "LightingConstants");
@@ -1618,6 +1679,12 @@ void main(in PSInput Input)
             auto* transparent_metallic_roughness_sampler_variable =
                 r_resources.transparent_binding->GetVariableByName(
                     Diligent::SHADER_TYPE_PIXEL, "MetallicRoughnessSampler");
+            auto* transparent_normal_texture_variable =
+                r_resources.transparent_binding->GetVariableByName(
+                    Diligent::SHADER_TYPE_PIXEL, "NormalTexture");
+            auto* transparent_normal_sampler_variable =
+                r_resources.transparent_binding->GetVariableByName(
+                    Diligent::SHADER_TYPE_PIXEL, "NormalSampler");
             auto* transparent_lighting_constants_variable =
                 r_resources.transparent_binding->GetVariableByName(
                     Diligent::SHADER_TYPE_PIXEL, "LightingConstants");
@@ -1636,9 +1703,11 @@ void main(in PSInput Input)
             if (texture_variable == nullptr || sampler_variable == nullptr ||
                 constants_variable == nullptr || metallic_roughness_texture_variable == nullptr ||
                 metallic_roughness_sampler_variable == nullptr ||
+                normal_texture_variable == nullptr || normal_sampler_variable == nullptr ||
                 lighting_constants_variable == nullptr || shadow_map_variable == nullptr ||
                 shadow_map_sampler_variable == nullptr || p_base_color_view == nullptr ||
-                p_metallic_roughness_view == nullptr || p_lighting_constants == nullptr ||
+                p_metallic_roughness_view == nullptr || p_normal_view == nullptr ||
+                p_lighting_constants == nullptr ||
                 p_shadow_map_view == nullptr || p_shadow_sampler == nullptr ||
                 environment_map_variable == nullptr ||
                 environment_sampler_variable == nullptr ||
@@ -1648,6 +1717,8 @@ void main(in PSInput Input)
                 transparent_constants_variable == nullptr ||
                 transparent_metallic_roughness_texture_variable == nullptr ||
                 transparent_metallic_roughness_sampler_variable == nullptr ||
+                transparent_normal_texture_variable == nullptr ||
+                transparent_normal_sampler_variable == nullptr ||
                 transparent_lighting_constants_variable == nullptr ||
                 transparent_shadow_map_variable == nullptr ||
                 transparent_shadow_map_sampler_variable == nullptr ||
@@ -1661,6 +1732,8 @@ void main(in PSInput Input)
             sampler_variable->Set(r_resources.sampler);
             metallic_roughness_texture_variable->Set(p_metallic_roughness_view);
             metallic_roughness_sampler_variable->Set(r_resources.metallic_roughness_sampler);
+            normal_texture_variable->Set(p_normal_view);
+            normal_sampler_variable->Set(r_resources.normal_sampler);
             constants_variable->Set(r_resources.constants);
             lighting_constants_variable->Set(p_lighting_constants);
             shadow_map_variable->Set(p_shadow_map_view);
@@ -1672,6 +1745,8 @@ void main(in PSInput Input)
             transparent_metallic_roughness_texture_variable->Set(p_metallic_roughness_view);
             transparent_metallic_roughness_sampler_variable->Set(
                 r_resources.metallic_roughness_sampler);
+            transparent_normal_texture_variable->Set(p_normal_view);
+            transparent_normal_sampler_variable->Set(r_resources.normal_sampler);
             transparent_constants_variable->Set(r_resources.constants);
             transparent_lighting_constants_variable->Set(p_lighting_constants);
             transparent_shadow_map_variable->Set(p_shadow_map_view);
@@ -1764,6 +1839,20 @@ void main(in PSInput Input)
                         return false;
                     }
                     used_data_images[*material.metallic_roughness_image] = true;
+                }
+                if (material.normal_image)
+                {
+                    if (*material.normal_image >= p_scene.images.size())
+                    {
+                        r_diagnostic = "Material references an invalid normal image.";
+                        return false;
+                    }
+                    if (p_scene.images[*material.normal_image].channels < 3)
+                    {
+                        r_diagnostic = "Material normal image must have RGB channels.";
+                        return false;
+                    }
+                    used_data_images[*material.normal_image] = true;
                 }
             }
 
@@ -1860,11 +1949,21 @@ void main(in PSInput Input)
                         r_resources.data_images[*material.metallic_roughness_image]
                             ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 }
+                Diligent::ITextureView* normal_view =
+                    r_resources.white_texture->GetDefaultView(
+                        Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                if (material.normal_image)
+                {
+                    normal_view =
+                        r_resources.data_images[*material.normal_image]
+                            ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                }
                 if (!create_material_gpu_resources(
                         p_device, p_pipeline, p_transparent_pipeline, p_shadow_pipeline,
                         base_color_view,
                         material.base_color_sampler,
                         metallic_roughness_view, material.metallic_roughness_sampler,
+                        normal_view, material.normal_sampler,
                         r_resources.lighting_constants, r_resources.shadow_map_srv,
                         r_resources.shadow_sampler, r_resources.environment_map_srv,
                         r_resources.environment_sampler, r_resources.shadow_constants, &material,
@@ -1877,6 +1976,8 @@ void main(in PSInput Input)
             const assets::CpuTextureSampler default_sampler;
             return create_material_gpu_resources(
                 p_device, p_pipeline, p_transparent_pipeline, p_shadow_pipeline,
+                r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
+                default_sampler,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 default_sampler,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),

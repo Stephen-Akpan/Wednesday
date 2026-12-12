@@ -117,11 +117,14 @@ namespace Wesd::assets
         float roughness = 1.0f;
         std::optional<std::size_t> base_color_image;
         std::optional<std::size_t> metallic_roughness_image;
+        std::optional<std::size_t> normal_image;
         AlphaMode alpha_mode = AlphaMode::Opaque;
         float alpha_cutoff = 0.5f;
+        float normal_scale = 1.0f;
         bool double_sided = false;
         CpuTextureSampler base_color_sampler;
         CpuTextureSampler metallic_roughness_sampler;
+        CpuTextureSampler normal_sampler;
     };
 
     struct CpuImage

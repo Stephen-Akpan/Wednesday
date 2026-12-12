@@ -980,6 +980,8 @@ namespace Wesd::assets
                 static_cast<float>(p_source.pbrMetallicRoughness.metallicFactor);
             material.roughness =
                 static_cast<float>(p_source.pbrMetallicRoughness.roughnessFactor);
+            require_finite(p_source.normalTexture.scale, p_key, "normal scale");
+            material.normal_scale = static_cast<float>(p_source.normalTexture.scale);
             material.alpha_cutoff = static_cast<float>(p_source.alphaCutoff);
             material.double_sided = p_source.doubleSided;
             require_finite(p_source.alphaCutoff, p_key, "material alpha cutoff");
@@ -1054,13 +1056,15 @@ namespace Wesd::assets
                 p_source.pbrMetallicRoughness.metallicRoughnessTexture.texCoord,
                 material.metallic_roughness_image, material.metallic_roughness_sampler,
                 "metallic-roughness");
-            if (p_source.normalTexture.index >= 0 ||
-                p_source.occlusionTexture.index >= 0 ||
+            import_material_texture(
+                p_source.normalTexture.index, p_source.normalTexture.texCoord,
+                material.normal_image, material.normal_sampler, "normal");
+            if (p_source.occlusionTexture.index >= 0 ||
                 p_source.emissiveTexture.index >= 0)
             {
                 r_warnings.push_back(
                     "material '" + p_source.name +
-                    "' uses normal, occlusion, or emissive textures which are not rendered");
+                    "' uses occlusion or emissive textures which are not rendered");
             }
             return material;
         }
@@ -1068,7 +1072,7 @@ namespace Wesd::assets
 
     std::string GltfStaticSceneImporter::identifier() const
     {
-        return "tinygltf-2.8.10-static-v3";
+        return "tinygltf-2.8.10-static-v4";
     }
 
     CpuStaticScene GltfStaticSceneImporter::import(

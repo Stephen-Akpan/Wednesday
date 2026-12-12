@@ -5,17 +5,19 @@
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
-and Vulkan. Debug and Release CTest each pass 25/25. The cube-over-floor shadow fixture
-has pixel-level GPU output checks on both backends. Perspective views now use
-three stabilized directional-shadow cascades with transition blending;
+and Vulkan. Debug and Release CTest each pass 27/27. The cube-over-floor
+shadow fixture has pixel-level GPU output checks on both backends. Perspective
+views now use three stabilized directional-shadow cascades with transition
+blending;
 orthographic views retain a fitted single map. Alpha-blended materials use
 back-to-front draws, straight-alpha blending, and disabled depth writes. The
 alpha fixture checks captured intermediate-color pixels on D3D12 and Vulkan.
 Optional Radiance HDR equirectangular environment maps contribute roughness-mip
 reflections and coarse diffuse ambient lighting; the current reflection
-prefilter remains an approximation, not complete specular IBL. Normal maps,
-pixel-level Sponza material output, and manual interactive controls remain
-unverified.
+prefilter remains an approximation, not complete specular IBL. glTF normal
+textures use a derivative-built tangent frame and have D3D12/Vulkan fixture
+checks. Pixel-level Sponza material output and manual interactive controls
+remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state

@@ -35,6 +35,7 @@ namespace
         bool shadow_test_scene = false;
         bool verify_shadow_output = false;
         bool verify_alpha_output = false;
+        bool verify_normal_output = false;
     };
 
     struct PixelRegion
@@ -245,6 +246,30 @@ namespace
         return true;
     }
 
+    bool verify_normal_mapped_output(const std::filesystem::path& p_directory,
+                                     std::string& r_diagnostic)
+    {
+        std::uint64_t lit_pixels = 0;
+        if (!visit_bmp_pixels(
+                p_directory / "final-render.bmp",
+                [&lit_pixels](std::uint32_t, std::uint32_t, std::uint8_t p_red,
+                              std::uint8_t p_green, std::uint8_t p_blue)
+                {
+                    if (p_red >= 100 && p_green >= 100 && p_blue >= 100)
+                        ++lit_pixels;
+                },
+                r_diagnostic))
+            return false;
+        if (lit_pixels < 200)
+        {
+            r_diagnostic =
+                "Normal-map check found only " + std::to_string(lit_pixels) +
+                " bright pixels; expected at least 200.";
+            return false;
+        }
+        return true;
+    }
+
     void append_quad(Wesd::assets::CpuMesh& r_mesh,
                      const std::array<Wesd::math::Vector3, 4>& p_positions,
                      Wesd::math::Vector3 p_normal)
@@ -407,6 +432,7 @@ namespace
         bool shadow_capture_seen = false;
         bool shadow_verification_seen = false;
         bool alpha_verification_seen = false;
+        bool normal_verification_seen = false;
         bool environment_map_seen = false;
         for (int index = 1; index < argc; ++index)
         {
@@ -486,6 +512,11 @@ namespace
                 r_options.verify_alpha_output = true;
                 alpha_verification_seen = true;
             }
+            else if (argument == "--verify-normal-output" && !normal_verification_seen)
+            {
+                r_options.verify_normal_output = true;
+                normal_verification_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid or repeated TestApp option.\n";
@@ -508,6 +539,13 @@ namespace
              r_options.shadow_capture_directory.empty()))
         {
             std::cerr << "--verify-alpha-output requires --scene and --capture-shadow.\n";
+            return false;
+        }
+        if (r_options.verify_normal_output &&
+            (r_options.shadow_test_scene || !scene_seen ||
+             r_options.shadow_capture_directory.empty()))
+        {
+            std::cerr << "--verify-normal-output requires --scene and --capture-shadow.\n";
             return false;
         }
         return true;
@@ -565,14 +603,15 @@ namespace
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
                      "[--environment-map path] [--backend d3d12|vulkan] [--frames N] "
                      "[--capture-shadow directory] [--verify-shadow-output | "
-                     "--verify-alpha-output]\n"
+                     "--verify-alpha-output | --verify-normal-output]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
                      "--environment-map loads a Radiance HDR equirectangular image for reflections. "
                      "--capture-shadow saves the shadow map and rendered frame as BMP files. "
                      "--verify-shadow-output checks captured shadow-fixture pixels. "
-                     "--verify-alpha-output checks blended material pixels.\n";
+                     "--verify-alpha-output checks blended material pixels. "
+                     "--verify-normal-output checks normal-mapped lighting.\n";
     }
 } // namespace
 
@@ -627,6 +666,22 @@ int main(int argc, char** argv)
                 {0.0f, 1.55f, 0.0f}, -Wesd::math::pi * 0.5f, 0.0f,
                 Wesd::math::radians(70.0f), 0.05f, 100.0f);
         }
+        if (options.verify_normal_output)
+        {
+            for (Wesd::assets::CpuMaterial& material : project.scene().materials)
+            {
+                if (!material.normal_image)
+                    continue;
+                material.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+                material.metallic = 0.0f;
+            }
+            options.renderer.camera = Wesd::rendering::Camera(
+                {0.0f, 0.0f, 80.0f}, 0.0f, 0.0f,
+                Wesd::math::radians(60.0f), 0.1f, 500.0f);
+            options.renderer.directional_lights = {
+                {{-1.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, 2.0f, true}
+            };
+        }
         options.renderer.directional_lights.front().casts_shadows = true;
         if (!options.shadow_capture_directory.empty())
             options.renderer.shadow_capture_directory = options.shadow_capture_directory;
@@ -671,6 +726,18 @@ int main(int argc, char** argv)
                 return 1;
             }
             std::cout << "Alpha blend output checks passed.\n";
+        }
+        if (options.verify_normal_output)
+        {
+            std::string diagnostic;
+            if (!verify_normal_mapped_output(
+                    options.shadow_capture_directory, diagnostic))
+            {
+                std::cerr << "Normal-map output verification failed: "
+                          << diagnostic << '\n';
+                return 1;
+            }
+            std::cout << "Normal-map output checks passed.\n";
         }
 
         std::cout << "Frames rendered: " << result.frames_rendered

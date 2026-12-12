@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <memory>
 #include <sstream>
@@ -199,6 +200,59 @@ namespace Wesd::tests
             workers.shutdown();
         }
 
+        void imports_normal_texture_material(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 1);
+
+            const auto handle =
+                import_fixture(pipeline, fixture_path("cube_-_normal_map_test.glb"));
+            require(handle.state() == assets::AssetState::Ready,
+                    handle.error() ? handle.error()->message :
+                                     "normal-map cube GLB import did not complete");
+            const auto scene = handle.get();
+            const auto material = std::find_if(
+                scene->materials.begin(), scene->materials.end(),
+                [](const assets::CpuMaterial& p_material)
+                { return p_material.normal_image.has_value(); });
+            require(material != scene->materials.end() && material->normal_image == 0 &&
+                        std::abs(material->normal_scale - 1.0f) < 0.0001f,
+                    "downloaded cube normal texture reference or scale was not imported");
+            require(material->normal_sampler.mag_filter ==
+                        assets::CpuTextureFilter::Linear &&
+                        material->normal_sampler.wrap_s ==
+                            assets::CpuTextureAddressMode::Repeat &&
+                        scene->images[*material->normal_image].channels >= 3,
+                    "downloaded cube normal texture sampler or RGB image was not imported");
+            require(!scene->meshes.empty() && scene->meshes[0].vertices.size() == 328 &&
+                        scene->meshes[0].indices.size() == 612,
+                    "downloaded normal-map cube geometry was not imported");
+            require(std::none_of(
+                        scene->warnings.begin(), scene->warnings.end(),
+                        [](const std::string& p_warning)
+                        { return p_warning.find("normal") != std::string::npos; }),
+                    "downloaded cube normal texture was reported as unsupported");
+
+            const auto generated_handle =
+                import_fixture(pipeline, fixture_path("normal_map.gltf"));
+            require(generated_handle.state() == assets::AssetState::Ready,
+                    generated_handle.error() ? generated_handle.error()->message :
+                                               "generated normal-map fixture import failed");
+            const auto generated_scene = generated_handle.get();
+            require(generated_scene->materials.size() == 1 &&
+                        generated_scene->materials[0].normal_image == 0 &&
+                        std::abs(generated_scene->materials[0].normal_scale - 0.75f) < 0.0001f &&
+                        generated_scene->materials[0].normal_sampler.wrap_s ==
+                            assets::CpuTextureAddressMode::ClampToEdge,
+                    "generated normal texture scale or sampler was not imported");
+
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
         void importer_reports_unsupported_formats_and_malformed_assets(
             const TestOptions&)
         {
@@ -249,6 +303,8 @@ namespace Wesd::tests
             imports_and_batches_compatible_primitives });
         r_tests.push_back({ "importer", "katana-metallic-roughness",
             imports_katana_metallic_roughness_assets });
+        r_tests.push_back({ "importer", "normal-texture-material",
+            imports_normal_texture_material });
         r_tests.push_back({ "importer", "unsupported-and-malformed",
             importer_reports_unsupported_formats_and_malformed_assets });
     }
