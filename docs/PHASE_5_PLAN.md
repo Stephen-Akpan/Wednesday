@@ -202,10 +202,12 @@ the simpler light path is a bottleneck. Select tile size, limits, and fallback
 behavior from measurements and documented GPU constraints.
 
 **Current status:** one directional light can cast shadows through a
-scene-fitted 2048 x 2048 depth map with 3 x 3 PCF. The depth pass respects
-alpha-mask materials; blended alpha continues to use the renderer's opaque
-fallback. Multiple shadow-casting lights are rejected explicitly. Bounded
-Sponza TestApp integrations verify shadow draw submission on D3D12 and Vulkan.
+2048 x 2048 depth map with 3 x 3 PCF. Perspective cameras use a
+texel-stabilized 24 x 24 world-unit coverage and 40-unit depth range; other
+views fit the map to the transformed scene. The depth pass respects alpha-mask
+materials; blended alpha continues to use the renderer's opaque fallback.
+Multiple shadow-casting lights are rejected explicitly. Bounded Sponza and
+cube-over-floor TestApp integrations verify draw submission on D3D12 and Vulkan.
 Cascades, point/spot shadows, pixel-level output checks, and visual tuning of
 bias and acne remain outstanding.
 

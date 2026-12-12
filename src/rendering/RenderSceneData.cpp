@@ -485,16 +485,37 @@ namespace Wesd::rendering
         }
         if (p_shadow_direction)
         {
-            shadow_center_x = shadow_min_x * 0.5f + shadow_max_x * 0.5f;
-            shadow_center_y = shadow_min_y * 0.5f + shadow_max_y * 0.5f;
-            shadow_center_z = shadow_min_z * 0.5f + shadow_max_z * 0.5f;
-            shadow_half_height =
-                std::max(std::max(shadow_max_y * 0.5f - shadow_min_y * 0.5f,
-                                  shadow_max_x * 0.5f - shadow_min_x * 0.5f),
-                         math::epsilon) *
-                1.1f;
-            shadow_half_depth =
-                std::max(shadow_max_z * 0.5f - shadow_min_z * 0.5f, math::epsilon) * 1.1f;
+            if (p_camera != nullptr)
+            {
+                constexpr float shadow_half_depth_range =
+                    directional_shadow_depth_range * 0.5f;
+                const float texel_world_size =
+                    directional_shadow_coverage /
+                    static_cast<float>(directional_shadow_map_resolution);
+                const math::Vector3& camera_position = p_camera->position();
+                const float camera_light_x = camera_position.dot(shadow_right);
+                const float camera_light_y = camera_position.dot(shadow_up);
+                shadow_center_x =
+                    std::floor(camera_light_x / texel_world_size + 0.5f) * texel_world_size;
+                shadow_center_y =
+                    std::floor(camera_light_y / texel_world_size + 0.5f) * texel_world_size;
+                shadow_center_z = camera_position.dot(shadow_backward);
+                shadow_half_height = directional_shadow_coverage * 0.5f;
+                shadow_half_depth = shadow_half_depth_range;
+            }
+            else
+            {
+                shadow_center_x = shadow_min_x * 0.5f + shadow_max_x * 0.5f;
+                shadow_center_y = shadow_min_y * 0.5f + shadow_max_y * 0.5f;
+                shadow_center_z = shadow_min_z * 0.5f + shadow_max_z * 0.5f;
+                shadow_half_height =
+                    std::max(std::max(shadow_max_y * 0.5f - shadow_min_y * 0.5f,
+                                      shadow_max_x * 0.5f - shadow_min_x * 0.5f),
+                             math::epsilon) *
+                    1.1f;
+                shadow_half_depth =
+                    std::max(shadow_max_z * 0.5f - shadow_min_z * 0.5f, math::epsilon) * 1.1f;
+            }
             if (!std::isfinite(shadow_center_x) || !std::isfinite(shadow_center_y) ||
                 !std::isfinite(shadow_center_z) || !std::isfinite(shadow_half_height) ||
                 !std::isfinite(shadow_half_depth))

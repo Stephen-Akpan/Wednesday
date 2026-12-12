@@ -377,6 +377,36 @@ namespace Wesd::tests
                     "zero directional shadow direction was accepted");
         }
 
+        void stabilizes_camera_centered_shadow_projection(const TestOptions&)
+        {
+            const assets::CpuStaticScene scene = make_triangle_scene();
+            const math::Vector3 shadow_direction{0.0f, -1.0f, 0.0f};
+            const float texel_world_size =
+                rendering::directional_shadow_coverage /
+                static_cast<float>(rendering::directional_shadow_map_resolution);
+            rendering::Camera camera(
+                {-texel_world_size * 0.49f, 0.0f, 0.0f}, 0.0f, 0.0f);
+            const auto first = rendering::prepare_static_scene(
+                scene, 1.0f, camera, shadow_direction);
+            require(first.succeeded(), first.diagnostic);
+            const float first_center_x =
+                first.data->instances.front().shadow_transform_x[3];
+            require(std::abs(first_center_x) < 1.0e-6f,
+                    "sub-texel camera motion shifted the stabilized shadow projection");
+
+            camera.set_position({-texel_world_size * 0.51f, 0.0f, 0.0f});
+            const auto second = rendering::prepare_static_scene(
+                scene, 1.0f, camera, shadow_direction);
+            require(second.succeeded(), second.diagnostic);
+            const float second_center_x =
+                second.data->instances.front().shadow_transform_x[3];
+            require(std::abs(second_center_x + 2.0f /
+                                                   static_cast<float>(
+                                                       rendering::directional_shadow_map_resolution)) <
+                        1.0e-6f,
+                    "shadow projection did not move by one texel after crossing a snap boundary");
+        }
+
         void validates_metallic_roughness_material_inputs(const TestOptions&)
         {
             assets::CpuStaticScene scene = make_triangle_scene();
@@ -423,6 +453,8 @@ namespace Wesd::tests
                            validates_directional_light_inputs});
         r_tests.push_back({"render-data", "directional-shadow-transforms",
                            prepares_directional_shadow_transforms});
+        r_tests.push_back({"render-data", "camera-stabilized-shadow-projection",
+                           stabilizes_camera_centered_shadow_projection});
         r_tests.push_back({"render-data", "metallic-roughness-validation",
                            validates_metallic_roughness_material_inputs});
     }

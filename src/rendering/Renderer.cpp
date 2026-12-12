@@ -158,7 +158,6 @@ namespace Wesd::rendering
             return p_backend == RendererBackend::D3D12 ? "D3D12" : "Vulkan";
         }
 
-        constexpr std::uint32_t shadow_map_resolution = 2048;
         constexpr float shadow_receiver_bias = 0.0015f;
 
         bool make_native_window(GLFWwindow* p_window, Diligent::NativeWindow& r_native)
@@ -274,28 +273,34 @@ cbuffer LightingConstants
     DirectionalLight DirectionalLights[4];
 };
 
-float SampleShadow(float4 LightPosition)
+void SampleShadow(float4 LightPosition, out float Visibility)
 {
-    float3 LightNdc = LightPosition.xyz / LightPosition.w;
-    if (LightNdc.x < -1.0 || LightNdc.x > 1.0 ||
-        LightNdc.y < -1.0 || LightNdc.y > 1.0 ||
-        LightNdc.z < 0.0 || LightNdc.z > 1.0)
-        return 1.0;
-
-    float2 ShadowUv = float2(LightNdc.x * 0.5 + 0.5, 0.5 - LightNdc.y * 0.5);
-    float Visibility = 0.0;
-    for (int Y = -1; Y <= 1; ++Y)
+    Visibility = 1.0;
+    if (abs(LightPosition.w) > 0.000001)
     {
-        for (int X = -1; X <= 1; ++X)
+        float3 LightNdc = LightPosition.xyz / LightPosition.w;
+        if (LightNdc.x >= -1.0 && LightNdc.x <= 1.0 &&
+            LightNdc.y >= -1.0 && LightNdc.y <= 1.0 &&
+            LightNdc.z >= 0.0 && LightNdc.z <= 1.0)
         {
-            float StoredDepth = ShadowMap.SampleLevel(
-                ShadowSampler,
-                ShadowUv + float2(X, Y) * ShadowTexelSize,
-                0);
-            Visibility += LightNdc.z - ShadowDepthBias <= StoredDepth ? 1.0 : 0.0;
+            const float2 ShadowUv =
+                float2(LightNdc.x * 0.5 + 0.5, 0.5 - LightNdc.y * 0.5);
+            float VisibilitySum = 0.0;
+            for (int Y = -1; Y <= 1; ++Y)
+            {
+                for (int X = -1; X <= 1; ++X)
+                {
+                    const float StoredDepth = ShadowMap.SampleLevel(
+                        ShadowSampler,
+                        ShadowUv + float2(X, Y) * ShadowTexelSize,
+                        0);
+                    VisibilitySum +=
+                        LightNdc.z - ShadowDepthBias <= StoredDepth ? 1.0 : 0.0;
+                }
+            }
+            Visibility = VisibilitySum / 9.0;
         }
     }
-    return Visibility / 9.0;
 }
 
 void main(in PSInput Input, out PSOutput Output)
@@ -339,7 +344,7 @@ void main(in PSInput Input, out PSOutput Output)
             DirectionalLights[LightIndex].ColorIntensity.a;
         float Shadow = 1.0;
         if (ShadowEnabled != 0 && DirectionalLights[LightIndex].Direction.w > 0.5)
-            Shadow = SampleShadow(Input.ShadowPosition);
+            SampleShadow(Input.ShadowPosition, Shadow);
         DirectLighting +=
             (DiffuseWeight * BaseColor.rgb / Pi + Specular) * Radiance * NdotL * Shadow;
     }
@@ -652,7 +657,7 @@ void main(in PSInput Input)
             r_constants.shadow_enabled = shadow_light != p_lights.end() ? 1u : 0u;
             r_constants.shadow_texel_size =
                 shadow_light != p_lights.end()
-                    ? 1.0f / static_cast<float>(shadow_map_resolution)
+                    ? 1.0f / static_cast<float>(directional_shadow_map_resolution)
                     : 1.0f;
             r_constants.shadow_depth_bias = shadow_receiver_bias;
             for (std::size_t index = 0; index < p_lights.size(); ++index)
@@ -746,8 +751,8 @@ void main(in PSInput Input)
             Diligent::TextureDesc description;
             description.Name = "Wednesday directional shadow map";
             description.Type = Diligent::RESOURCE_DIM_TEX_2D;
-            description.Width = p_shadows_enabled ? shadow_map_resolution : 1;
-            description.Height = p_shadows_enabled ? shadow_map_resolution : 1;
+            description.Width = p_shadows_enabled ? directional_shadow_map_resolution : 1;
+            description.Height = p_shadows_enabled ? directional_shadow_map_resolution : 1;
             description.Format = Diligent::TEX_FORMAT_D32_FLOAT;
             description.BindFlags =
                 Diligent::BIND_DEPTH_STENCIL | Diligent::BIND_SHADER_RESOURCE;
@@ -1711,8 +1716,10 @@ void main(in PSInput Input)
                     Diligent::Viewport shadow_viewport;
                     shadow_viewport.TopLeftX = 0.0f;
                     shadow_viewport.TopLeftY = 0.0f;
-                    shadow_viewport.Width = static_cast<float>(shadow_map_resolution);
-                    shadow_viewport.Height = static_cast<float>(shadow_map_resolution);
+                    shadow_viewport.Width =
+                        static_cast<float>(directional_shadow_map_resolution);
+                    shadow_viewport.Height =
+                        static_cast<float>(directional_shadow_map_resolution);
                     shadow_viewport.MinDepth = 0.0f;
                     shadow_viewport.MaxDepth = 1.0f;
                     context->SetViewports(1, &shadow_viewport, 0, 0);

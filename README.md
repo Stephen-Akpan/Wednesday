@@ -123,8 +123,9 @@ C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
 Use `--scene .\tests\fixtures\katana.glb` to select Katana, `--backend vulkan`
 to select Vulkan, or `--frames 30` for a bounded run. Hold the right mouse
 button to look; WASD moves, Space/Control move vertically, Shift moves faster,
-and Escape closes. GPU integration tests use Sponza; small fixtures remain for
-headless importer and CPU tests.
+and Escape closes. Use `--shadow-test` for a procedural cube-over-floor scene
+that isolates directional shadow artifacts. GPU integration tests continue to
+cover Sponza as well.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

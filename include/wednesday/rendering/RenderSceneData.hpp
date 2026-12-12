@@ -19,6 +19,9 @@ namespace Wesd::rendering
 {
     inline constexpr std::size_t max_directional_lights = 4;
     inline constexpr std::size_t max_shadow_casting_directional_lights = 1;
+    inline constexpr std::uint32_t directional_shadow_map_resolution = 2048;
+    inline constexpr float directional_shadow_coverage = 24.0f;
+    inline constexpr float directional_shadow_depth_range = 40.0f;
 
     struct DirectionalLight
     {

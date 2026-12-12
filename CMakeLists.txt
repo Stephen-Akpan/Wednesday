@@ -295,6 +295,19 @@ if(BUILD_TESTING)
                     PASS_REGULAR_EXPRESSION "Shadow indexed draws: 125"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
+            add_test(
+                NAME wednesday-test-app-shadow-fixture-${backend}-integration
+                COMMAND TestApp
+                    --shadow-test
+                    --backend ${backend}
+                    --frames 5)
+            set_tests_properties(
+                wednesday-test-app-shadow-fixture-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;${backend}"
+                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 10"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
         endforeach()
     endif()
 endif()

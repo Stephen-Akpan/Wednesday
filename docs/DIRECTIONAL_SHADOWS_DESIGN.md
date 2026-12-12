@@ -6,10 +6,12 @@
   shadow implementation supports at most one shadow-casting directional light;
   invalid multiple-caster configurations fail validation rather than silently
   selecting a light.
-- Render one fixed-resolution (2048 x 2048) orthographic shadow map fitted to
-  the transformed static scene. Use a stable light-space basis, a small
-  normalized-depth bias, and a 3 x 3 PCF filter. Cascades, point/spot shadows,
-  and a configurable shadow quality UI are out of scope.
+- Render one fixed-resolution (2048 x 2048) orthographic shadow map. For
+  perspective cameras, use a texel-stabilized 24 x 24 world-unit coverage
+  centered on the camera and a 40-unit depth range; without a perspective
+  camera, fit the map to the transformed static scene. Use a stable light-space
+  basis, a small normalized-depth bias, and a 3 x 3 PCF filter. Cascades,
+  point/spot shadows, and a configurable shadow quality UI are out of scope.
 - Carry the light-space clip transform per prepared instance alongside the
   existing camera transform. The same transform drives both the depth-only
   pass and shadow lookups in the material pass.
@@ -35,10 +37,10 @@ not scene-serialized properties.
 
 ## Verification
 
-- Headless tests cover shadow transform fitting, vertical light directions,
-  invalid light directions, and the one-caster limit.
-- Build and run the bounded Sponza TestApp integration on D3D12 and Vulkan,
-  asserting both main-frame completion and shadow indexed-draw submission.
+- Headless tests cover shadow transform fitting, texel stabilization, vertical
+  light directions, invalid light directions, and the one-caster limit.
+- Build and run bounded Sponza and cube-over-floor TestApp integrations on
+  D3D12 and Vulkan, asserting main-frame completion and shadow draw submission.
 - Keep existing renderer and sandbox integrations without shadow casters
-  passing. Manually inspect shadow coverage, bias, and acne on Sponza; draw
-  submission tests do not establish pixel-level shadow quality.
+  passing. Manually inspect shadow coverage, bias, and acne on both scenes;
+  draw-submission tests do not establish pixel-level shadow quality.
