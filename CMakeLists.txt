@@ -270,7 +270,8 @@ if(BUILD_TESTING)
                 wednesday-benchmark-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;benchmark;${backend}"
-                    PASS_REGULAR_EXPRESSION "Benchmark indexed draws: 375"
+                    PASS_REGULAR_EXPRESSION
+                        "Benchmark frames: 15[\r\n]+Benchmark batches: 25[\r\n]+Benchmark indexed draws: 375[\r\n]+Benchmark shadow indexed draws: 0[\r\n]+Benchmark instances submitted: 375[\r\n]+Scene preparation: [0-9]+ us[\r\n]+CPU submission: [0-9]+ us total, [0-9]+\\.[0-9]+ us/frame average \\(excludes Present\\)[\r\n]+Geometry upload payload: 9307076 bytes[\r\n]+Texture upload payload: 285212744 bytes[\r\n]+Instance upload payload: 61500 bytes"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
@@ -328,6 +329,21 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "graphics;integration;client;normal-map;${backend}"
                     PASS_REGULAR_EXPRESSION "Normal-map output checks passed"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-test-app-sponza-${backend}-integration
+                COMMAND TestApp
+                    --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
+                    --backend ${backend}
+                    --frames 2
+                    --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/sponza-${backend}"
+                    --verify-sponza-output)
+            set_tests_properties(
+                wednesday-test-app-sponza-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;sponza;${backend}"
+                    PASS_REGULAR_EXPRESSION "Sponza output checks passed"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

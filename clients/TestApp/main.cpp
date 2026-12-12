@@ -36,6 +36,7 @@ namespace
         bool verify_shadow_output = false;
         bool verify_alpha_output = false;
         bool verify_normal_output = false;
+        bool verify_sponza_output = false;
     };
 
     struct PixelRegion
@@ -270,6 +271,95 @@ namespace
         return true;
     }
 
+    bool verify_sponza_output(const std::filesystem::path& p_directory,
+                              std::string& r_diagnostic)
+    {
+        std::uint64_t distinct_colors = 0;
+        std::uint64_t mid_tone_pixels = 0;
+        std::uint64_t neutral_pixels = 0;
+        std::uint64_t warm_pixels = 0;
+        std::uint64_t cool_pixels = 0;
+        std::array<std::uint8_t, 4096> seen_colors{};
+        if (!visit_bmp_pixels(
+                p_directory / "final-render.bmp",
+                [&](std::uint32_t, std::uint32_t, std::uint8_t p_red,
+                    std::uint8_t p_green, std::uint8_t p_blue)
+                {
+                    const std::uint8_t quantized_red = p_red >> 3;
+                    const std::uint8_t quantized_green = p_green >> 3;
+                    const std::uint8_t quantized_blue = p_blue >> 3;
+                    const std::size_t color_key =
+                        (static_cast<std::size_t>(quantized_red) << 10) |
+                        (static_cast<std::size_t>(quantized_green) << 5) |
+                        static_cast<std::size_t>(quantized_blue);
+                    const std::uint8_t color_bit = static_cast<std::uint8_t>(
+                        1u << (color_key & 7u));
+                    const std::size_t bucket = color_key >> 3;
+                    if ((seen_colors[bucket] & color_bit) == 0)
+                    {
+                        seen_colors[bucket] |= color_bit;
+                        ++distinct_colors;
+                    }
+                    const std::uint8_t maximum =
+                        std::max({p_red, p_green, p_blue});
+                    const std::uint8_t minimum =
+                        std::min({p_red, p_green, p_blue});
+                    if (maximum >= 60 && maximum < 150)
+                        ++mid_tone_pixels;
+                    if (maximum - minimum <= 12)
+                        ++neutral_pixels;
+                    if (p_red > p_green + 12 && p_green > p_blue + 5)
+                        ++warm_pixels;
+                    if (p_blue > p_red + 12 && p_blue > p_green + 5)
+                        ++cool_pixels;
+                },
+                r_diagnostic))
+            return false;
+
+        PixelRegion shadow_coverage;
+        if (!visit_bmp_pixels(
+                p_directory / "shadow-map.bmp",
+                [&shadow_coverage](std::uint32_t p_x, std::uint32_t p_y,
+                                   std::uint8_t p_red, std::uint8_t,
+                                   std::uint8_t)
+                {
+                    if (p_red > 8)
+                        shadow_coverage.include(p_x, p_y);
+                },
+                r_diagnostic))
+            return false;
+
+        constexpr std::uint64_t minimum_distinct_colors = 1000;
+        constexpr std::uint64_t minimum_mid_tones = 800000;
+        constexpr std::uint64_t minimum_neutral_pixels = 350000;
+        constexpr std::uint64_t minimum_warm_pixels = 15000;
+        constexpr std::uint64_t minimum_cool_pixels = 80000;
+        constexpr std::uint64_t minimum_shadow_pixels = 1500000;
+        constexpr std::uint32_t minimum_shadow_extent = 1300;
+        if (distinct_colors < minimum_distinct_colors ||
+            mid_tone_pixels < minimum_mid_tones ||
+            neutral_pixels < minimum_neutral_pixels ||
+            warm_pixels < minimum_warm_pixels ||
+            cool_pixels < minimum_cool_pixels ||
+            shadow_coverage.count < minimum_shadow_pixels ||
+            shadow_coverage.width() < minimum_shadow_extent ||
+            shadow_coverage.height() < minimum_shadow_extent)
+        {
+            r_diagnostic =
+                "Sponza output check failed: distinct_colors=" +
+                std::to_string(distinct_colors) + ", mid_tones=" +
+                std::to_string(mid_tone_pixels) + ", neutral=" +
+                std::to_string(neutral_pixels) + ", warm=" +
+                std::to_string(warm_pixels) + ", cool=" +
+                std::to_string(cool_pixels) + ", shadow_pixels=" +
+                std::to_string(shadow_coverage.count) + ", shadow_extent=" +
+                std::to_string(shadow_coverage.width()) + "x" +
+                std::to_string(shadow_coverage.height()) + ".";
+            return false;
+        }
+        return true;
+    }
+
     void append_quad(Wesd::assets::CpuMesh& r_mesh,
                      const std::array<Wesd::math::Vector3, 4>& p_positions,
                      Wesd::math::Vector3 p_normal)
@@ -433,6 +523,7 @@ namespace
         bool shadow_verification_seen = false;
         bool alpha_verification_seen = false;
         bool normal_verification_seen = false;
+        bool sponza_verification_seen = false;
         bool environment_map_seen = false;
         for (int index = 1; index < argc; ++index)
         {
@@ -517,6 +608,11 @@ namespace
                 r_options.verify_normal_output = true;
                 normal_verification_seen = true;
             }
+            else if (argument == "--verify-sponza-output" && !sponza_verification_seen)
+            {
+                r_options.verify_sponza_output = true;
+                sponza_verification_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid or repeated TestApp option.\n";
@@ -546,6 +642,13 @@ namespace
              r_options.shadow_capture_directory.empty()))
         {
             std::cerr << "--verify-normal-output requires --scene and --capture-shadow.\n";
+            return false;
+        }
+        if (r_options.verify_sponza_output &&
+            (r_options.shadow_test_scene || !scene_seen ||
+             r_options.shadow_capture_directory.empty()))
+        {
+            std::cerr << "--verify-sponza-output requires --scene and --capture-shadow.\n";
             return false;
         }
         return true;
@@ -603,7 +706,8 @@ namespace
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
                      "[--environment-map path] [--backend d3d12|vulkan] [--frames N] "
                      "[--capture-shadow directory] [--verify-shadow-output | "
-                     "--verify-alpha-output | --verify-normal-output]\n"
+                     "--verify-alpha-output | --verify-normal-output | "
+                     "--verify-sponza-output]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
@@ -611,7 +715,8 @@ namespace
                      "--capture-shadow saves the shadow map and rendered frame as BMP files. "
                      "--verify-shadow-output checks captured shadow-fixture pixels. "
                      "--verify-alpha-output checks blended material pixels. "
-                     "--verify-normal-output checks normal-mapped lighting.\n";
+                     "--verify-normal-output checks normal-mapped lighting. "
+                     "--verify-sponza-output checks corridor material and shadow coverage.\n";
     }
 } // namespace
 
@@ -738,6 +843,17 @@ int main(int argc, char** argv)
                 return 1;
             }
             std::cout << "Normal-map output checks passed.\n";
+        }
+        if (options.verify_sponza_output)
+        {
+            std::string diagnostic;
+            if (!verify_sponza_output(options.shadow_capture_directory, diagnostic))
+            {
+                std::cerr << "Sponza output verification failed: "
+                          << diagnostic << '\n';
+                return 1;
+            }
+            std::cout << "Sponza output checks passed.\n";
         }
 
         std::cout << "Frames rendered: " << result.frames_rendered

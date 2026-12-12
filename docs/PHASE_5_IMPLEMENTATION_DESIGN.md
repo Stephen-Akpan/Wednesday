@@ -355,6 +355,7 @@ transient CLI and renderer-run data.
 
 ### Verification result
 
-- Debug and Release benchmark GPU integrations pass on D3D12 and Vulkan. A
-  representative large-scene baseline and pixel-level output verification
-  remain outstanding.
+- Debug and Release benchmark GPU integrations pass on D3D12 and Vulkan.
+  Sponza threshold-based corridor material/shadow checks pass on both
+  backends. A documented Release baseline records stable draw/payload metrics
+  and environment-specific CPU timings.

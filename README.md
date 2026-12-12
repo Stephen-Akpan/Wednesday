@@ -164,8 +164,9 @@ The frame count includes warm-up frames. Benchmark CPU submission time excludes
 `Present` (and therefore VSync waiting); upload payloads report scene geometry,
 texture, and measured per-frame instance data, not driver staging overhead.
 Record the asset, backend, build configuration, and GPU/driver alongside results
-when comparing runs. The Sponza benchmark integration is a smoke test, not a
-representative performance baseline.
+when comparing runs. The recorded [Sponza Release baseline](docs/SPONZA_BENCHMARK_BASELINE.md)
+uses 20 warm-up frames and 100 measured frames on the current Windows machine;
+timings are observations rather than performance promises.
 
 ## Design and roadmap
 
@@ -189,8 +190,7 @@ Detailed decisions, scope, and verification notes:
 Recent Windows x64 verification includes Debug and Release headless builds,
 the complete Debug CTest suite, and bounded D3D12/Vulkan render, benchmark,
 sandbox, and TestApp integrations using Sponza. The tests verify startup,
-Sponza material batching, shadow pass submission, resize, and clean shutdown;
-they do not yet check rendered pixels or performance baselines. The opt-in
-benchmark reports measurements but no representative performance baseline
-has been collected.
+Sponza material batching, shadow pass submission, resize, clean shutdown,
+and threshold-based corridor pixels. The opt-in benchmark reports stable
+payload/draw metrics and a documented representative Release baseline.
 Manual interactive input checks also remain to be done.

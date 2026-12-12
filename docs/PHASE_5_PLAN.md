@@ -5,7 +5,7 @@
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
-and Vulkan. Debug and Release CTest each pass 27/27. The cube-over-floor
+and Vulkan. Debug and Release CTest each pass 29/29. The cube-over-floor
 shadow fixture has pixel-level GPU output checks on both backends. Perspective
 views now use three stabilized directional-shadow cascades with transition
 blending;
@@ -16,8 +16,8 @@ Optional Radiance HDR equirectangular environment maps contribute roughness-mip
 reflections and coarse diffuse ambient lighting; the current reflection
 prefilter remains an approximation, not complete specular IBL. glTF normal
 textures use a derivative-built tangent frame and have D3D12/Vulkan fixture
-checks. Pixel-level Sponza material output and manual interactive controls
-remain unverified.
+checks. Threshold-based Sponza corridor material and shadow-map checks run on
+both backends. Manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -164,9 +164,9 @@ sampled; metallic/roughness factors and packed linear G/B textures are imported
 and shaded with direct directional-light Cook-Torrance/GGX BRDF; glTF min/mag
 filtering and U/V wrap modes are retained; opaque, alpha-mask, and alpha-blend
 rendering are implemented. Blended draws are sorted back-to-front, use
-straight-alpha blending, and do not write depth. Sponza is used by the
-renderer, benchmark, sandbox, and TestApp GPU integrations on D3D12 and Vulkan.
-Normal maps and pixel-level Sponza material verification remain outstanding.
+straight-alpha blending, and do not write depth. Sponza is used by the renderer, benchmark, sandbox, and TestApp GPU
+integrations on D3D12 and Vulkan. Normal maps and threshold-based Sponza
+material/shadow verification are implemented.
 The initial environment-map reflection path and supported Radiance HDR workflow
 are described in [`ENVIRONMENT_MAP_DESIGN.md`](ENVIRONMENT_MAP_DESIGN.md).
 
@@ -192,8 +192,9 @@ frames); small fixtures remain for headless importer and CPU tests. An opt-in
 `wednesday render --benchmark` mode now reports warm-up-excluded
 draw/instance counts and CPU submission timing, plus geometry, texture, and
 instance upload payload sizes. Backend-labelled GPU tests validate the reported
-draw totals. Broader cross-node batching, representative baseline measurements,
-and pixel-level visual equivalence checks remain open.
+draw totals and fixed payloads. A documented Sponza Release baseline is
+recorded for D3D12 and Vulkan. Broader cross-node batching and pixel-level
+visual equivalence checks remain open.
 
 Headless CTest continues to use small fixtures. Bounded render, benchmark,
 sandbox, and TestApp GPU integrations use Sponza on both D3D12 and Vulkan.
@@ -223,8 +224,9 @@ Orthographic views fit one map to the transformed scene. The depth pass
 respects alpha-mask materials; blended materials are transparent and do not
 cast shadows. Multiple shadow-casting lights are rejected explicitly.
 Bounded Sponza GPU integrations and cube-over-floor pixel checks pass on
-D3D12 and Vulkan. Manual cascade seam, bias, and acne tuning, point/spot
-shadows, and Sponza pixel-level checks remain outstanding.
+D3D12 and Vulkan. Threshold-based Sponza corridor material and shadow-map
+checks also pass on both backends. Manual cascade seam, bias, and acne tuning,
+point/spot shadows remain outstanding.
 
 **Exit gate:** inspect shadow coverage and bias on representative scenes, add
 pixel-level or equivalent output verification where practical, and benchmark

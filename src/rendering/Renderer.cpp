@@ -524,8 +524,7 @@ cbuffer MaterialConstants
     float MetallicFactor;
     float RoughnessFactor;
     float NormalScale;
-    uint NormalTextureEnabled;
-    float2 MaterialPadding;
+    float3 MaterialPadding;
 };
 
 struct DirectionalLight
@@ -566,41 +565,50 @@ float2 EnvironmentUv(float3 Direction)
 
 float3 ApplyNormalMap(float3 GeometricNormal, float3 WorldPosition, float2 TexCoord)
 {
+    float3 PerturbedNormal = GeometricNormal;
     const float3 EncodedNormal = NormalTexture.Sample(NormalSampler, TexCoord).xyz;
     float3 TangentNormal = EncodedNormal * 2.0 - 1.0;
     TangentNormal.xy *= NormalScale;
     const float TangentNormalLengthSquared = dot(TangentNormal, TangentNormal);
-    if (TangentNormalLengthSquared <= 0.00000001)
-        return GeometricNormal;
-    TangentNormal *= rsqrt(TangentNormalLengthSquared);
+    if (TangentNormalLengthSquared > 0.00000001)
+    {
+        TangentNormal *= rsqrt(TangentNormalLengthSquared);
 
-    const float3 PositionDx = ddx(WorldPosition);
-    const float3 PositionDy = ddy(WorldPosition);
-    const float2 TexCoordDx = ddx(TexCoord);
-    const float2 TexCoordDy = ddy(TexCoord);
-    const float Determinant = TexCoordDx.x * TexCoordDy.y -
-                              TexCoordDx.y * TexCoordDy.x;
-    if (abs(Determinant) <= 0.00000001)
-        return GeometricNormal;
-
-    const float InverseDeterminant = 1.0 / Determinant;
-    float3 Tangent = (PositionDx * TexCoordDy.y - PositionDy * TexCoordDx.y) *
-                     InverseDeterminant;
-    float3 Bitangent = (PositionDy * TexCoordDx.x - PositionDx * TexCoordDy.x) *
-                       InverseDeterminant;
-    Tangent -= GeometricNormal * dot(GeometricNormal, Tangent);
-    const float TangentLengthSquared = dot(Tangent, Tangent);
-    if (TangentLengthSquared <= 0.00000001)
-        return GeometricNormal;
-    Tangent *= rsqrt(TangentLengthSquared);
-    Bitangent -= GeometricNormal * dot(GeometricNormal, Bitangent);
-    Bitangent -= Tangent * dot(Tangent, Bitangent);
-    const float Handedness = dot(cross(GeometricNormal, Tangent), Bitangent) < 0.0
-                                 ? -1.0
-                                 : 1.0;
-    Bitangent = normalize(cross(GeometricNormal, Tangent)) * Handedness;
-    return normalize(Tangent * TangentNormal.x + Bitangent * TangentNormal.y +
-                     GeometricNormal * TangentNormal.z);
+        const float3 PositionDx = ddx(WorldPosition);
+        const float3 PositionDy = ddy(WorldPosition);
+        const float2 TexCoordDx = ddx(TexCoord);
+        const float2 TexCoordDy = ddy(TexCoord);
+        const float Determinant = TexCoordDx.x * TexCoordDy.y -
+                                  TexCoordDx.y * TexCoordDy.x;
+        if (abs(Determinant) > 0.00000001)
+        {
+            const float InverseDeterminant = 1.0 / Determinant;
+            float3 Tangent =
+                (PositionDx * TexCoordDy.y - PositionDy * TexCoordDx.y) *
+                InverseDeterminant;
+            float3 Bitangent =
+                (PositionDy * TexCoordDx.x - PositionDx * TexCoordDy.x) *
+                InverseDeterminant;
+            Tangent -= GeometricNormal * dot(GeometricNormal, Tangent);
+            const float TangentLengthSquared = dot(Tangent, Tangent);
+            if (TangentLengthSquared > 0.00000001)
+            {
+                Tangent *= rsqrt(TangentLengthSquared);
+                Bitangent -= GeometricNormal * dot(GeometricNormal, Bitangent);
+                Bitangent -= Tangent * dot(Tangent, Bitangent);
+                const float Handedness =
+                    dot(cross(GeometricNormal, Tangent), Bitangent) < 0.0
+                        ? -1.0
+                        : 1.0;
+                Bitangent = normalize(cross(GeometricNormal, Tangent)) * Handedness;
+                PerturbedNormal =
+                    normalize(Tangent * TangentNormal.x +
+                              Bitangent * TangentNormal.y +
+                              GeometricNormal * TangentNormal.z);
+            }
+        }
+    }
+    return PerturbedNormal;
 }
 
 float SampleShadowCascade(float3 WorldPosition, uint CascadeIndex)
@@ -674,8 +682,7 @@ void main(in PSInput Input, out PSOutput Output)
 
     const float Pi = 3.14159265359;
     float3 Normal = normalize(Input.Normal);
-    if (NormalTextureEnabled != 0)
-        Normal = ApplyNormalMap(Normal, Input.WorldPosition, Input.TexCoord);
+    Normal = ApplyNormalMap(Normal, Input.WorldPosition, Input.TexCoord);
     float3 View = normalize(ViewDirection.xyz);
     float4 MetallicRoughness =
         MetallicRoughnessTexture.Sample(MetallicRoughnessSampler, Input.TexCoord);
@@ -1019,8 +1026,7 @@ void main(in PSInput Input)
             float metallic_factor = 1.0f;
             float roughness_factor = 1.0f;
             float normal_scale = 1.0f;
-            std::uint32_t normal_texture_enabled = 0;
-            std::array<std::uint32_t, 2> padding{};
+            std::array<float, 3> padding{};
         };
         static_assert(sizeof(MaterialConstants) == 48);
 
@@ -1081,6 +1087,7 @@ void main(in PSInput Input)
         struct SceneGpuResources
         {
             Diligent::RefCntAutoPtr<Diligent::ITexture> white_texture;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> normal_fallback_texture;
             Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_map;
             Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_srv;
             std::array<Diligent::RefCntAutoPtr<Diligent::ITextureView>,
@@ -1594,7 +1601,6 @@ void main(in PSInput Input)
                 constants.metallic_factor = p_material->metallic;
                 constants.roughness_factor = p_material->roughness;
                 constants.normal_scale = p_material->normal_scale;
-                constants.normal_texture_enabled = p_material->normal_image ? 1u : 0u;
                 switch (p_material->alpha_mode)
                 {
                 case assets::CpuMaterial::AlphaMode::Opaque:
@@ -1894,6 +1900,18 @@ void main(in PSInput Input)
             {
                 return false;
             }
+            assets::CpuImage normal_fallback_image;
+            normal_fallback_image.width = 1;
+            normal_fallback_image.height = 1;
+            normal_fallback_image.channels = 4;
+            normal_fallback_image.pixels = {128, 128, 255, 255};
+            if (!create_texture(p_device, normal_fallback_image,
+                                "Wednesday neutral normal texture", false,
+                                r_resources.normal_fallback_texture, r_texture_upload_bytes,
+                                r_diagnostic))
+            {
+                return false;
+            }
             if (!create_environment_map_resources(
                     p_device, p_context, p_environment, r_resources.white_texture,
                     r_texture_upload_bytes, r_resources.environment_map,
@@ -1950,7 +1968,7 @@ void main(in PSInput Input)
                             ->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 }
                 Diligent::ITextureView* normal_view =
-                    r_resources.white_texture->GetDefaultView(
+                    r_resources.normal_fallback_texture->GetDefaultView(
                         Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
                 if (material.normal_image)
                 {
@@ -1980,7 +1998,8 @@ void main(in PSInput Input)
                 default_sampler,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 default_sampler,
-                r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
+                r_resources.normal_fallback_texture->GetDefaultView(
+                    Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 default_sampler, r_resources.lighting_constants, r_resources.shadow_map_srv,
                 r_resources.shadow_sampler, r_resources.environment_map_srv,
                 r_resources.environment_sampler, r_resources.shadow_constants, nullptr,
