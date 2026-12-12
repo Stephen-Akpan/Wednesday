@@ -664,8 +664,11 @@ void main(in PSInput Input, out PSOutput Output)
         }
 
         RendererResult run_frames(const ClearFrameOptions& p_options,
-                                  const assets::CpuStaticScene* p_scene, bool p_interactive = false,
-                                  bool p_frame_limited = false, InputBus* p_input_bus = nullptr)
+                                  const assets::CpuStaticScene* p_scene,
+                                  assets::CpuStaticScene* p_mutable_scene,
+                                  const std::function<bool(float)>* p_frame_update,
+                                  bool p_interactive = false, bool p_frame_limited = false,
+                                  InputBus* p_input_bus = nullptr)
         {
             RendererResult result;
             if (p_interactive && p_input_bus == nullptr)
@@ -923,6 +926,13 @@ void main(in PSInput Input, out PSOutput Output)
                                        min_scale, max_scale);
                         scene_data_dirty = true;
                     }
+                    if (p_mutable_scene != nullptr && p_frame_update != nullptr &&
+                        *p_frame_update)
+                    {
+                        if (!(*p_frame_update)(elapsed))
+                            glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+                        scene_data_dirty = true;
+                    }
                 }
                 int width = 0;
                 int height = 0;
@@ -1073,7 +1083,7 @@ void main(in PSInput Input, out PSOutput Output)
                     scene_data_dirty = false;
                 }
 
-                if (result.frames_rendered >= p_options.frame_count)
+                if (p_frame_limited && result.frames_rendered >= p_options.frame_count)
                 {
                     if (!result.resize_observed)
                         glfwWaitEventsTimeout(0.05);
@@ -1204,13 +1214,13 @@ void main(in PSInput Input, out PSOutput Output)
 
     RendererResult run_clear_frames(const ClearFrameOptions& p_options)
     {
-        return run_frames(p_options, nullptr);
+        return run_frames(p_options, nullptr, nullptr, nullptr);
     }
 
     RendererResult run_scene_frames(const assets::CpuStaticScene& p_scene,
                                     const ClearFrameOptions& p_options)
     {
-        return run_frames(p_options, &p_scene);
+        return run_frames(p_options, &p_scene, nullptr, nullptr);
     }
 
     RendererResult run_interactive_scene(const assets::CpuStaticScene& p_scene,
@@ -1229,7 +1239,27 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
-        return run_frames(frame_options, &p_scene, true, p_options.frame_limit.has_value(),
-                          &p_input_bus);
+        return run_frames(frame_options, &p_scene, nullptr, nullptr, true,
+                          p_options.frame_limit.has_value(), &p_input_bus);
+    }
+
+    RendererResult run_interactive_scene(assets::CpuStaticScene& p_scene,
+                                         InputBus& p_input_bus,
+                                         const InteractiveSceneOptions& p_options)
+    {
+        if (p_options.frame_limit && *p_options.frame_limit == 0)
+        {
+            RendererResult result;
+            result.diagnostic = "Interactive frame limit must be positive.";
+            return result;
+        }
+
+        ClearFrameOptions frame_options;
+        frame_options.backend = p_options.backend;
+        frame_options.frame_count = p_options.frame_limit.value_or(1);
+        frame_options.width = p_options.width;
+        frame_options.height = p_options.height;
+        return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
+                          p_options.frame_limit.has_value(), &p_input_bus);
     }
 } // namespace Wesd::rendering

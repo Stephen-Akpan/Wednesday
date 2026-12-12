@@ -96,6 +96,7 @@ target_include_directories(wednesday_math INTERFACE include)
 target_compile_features(wednesday_math INTERFACE cxx_std_20)
 
 add_library(wednesday_core
+    src/application/Project.cpp
     src/core/EngineContext.cpp
     src/core/input/InputBus.cpp
     src/core/Logger.cpp
@@ -156,6 +157,16 @@ if(WEDNESDAY_BUILD_RENDERER)
         wednesday_renderer)
     target_compile_features(wednesday_renderer_sandbox PRIVATE cxx_std_20)
     set_target_properties(wednesday_renderer_sandbox PROPERTIES CXX_EXTENSIONS OFF)
+
+    add_executable(TestApp clients/TestApp/main.cpp)
+    target_link_libraries(TestApp PRIVATE
+        wednesday_core
+        wednesday_math
+        wednesday_renderer)
+    target_compile_features(TestApp PRIVATE cxx_std_20)
+    target_compile_definitions(TestApp PRIVATE
+        WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    set_target_properties(TestApp PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
 if(MSVC)
@@ -164,6 +175,7 @@ if(MSVC)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
         target_compile_options(wednesday_renderer_sandbox PRIVATE /W4 /permissive-)
+        target_compile_options(TestApp PRIVATE /W4 /permissive-)
     endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -171,6 +183,7 @@ else()
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(wednesday_renderer_sandbox PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(TestApp PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -257,6 +270,18 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
                     PASS_REGULAR_EXPRESSION "Indexed draws: 30"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-test-app-${backend}-integration
+                COMMAND TestApp
+                    --backend ${backend}
+                    --frames 30)
+            set_tests_properties(
+                wednesday-test-app-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;client;${backend}"
+                    PASS_REGULAR_EXPRESSION "Frames rendered: 30"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()

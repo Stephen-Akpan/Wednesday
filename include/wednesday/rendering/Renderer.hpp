@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +52,7 @@ namespace Wesd::rendering
         std::uint32_t width = 1280;
         std::uint32_t height = 720;
         std::optional<std::size_t> frame_limit;
+        std::function<bool(float)> frame_update;
     };
 
     struct RendererBenchmark
@@ -82,6 +84,9 @@ namespace Wesd::rendering
     RendererResult run_scene_frames(const assets::CpuStaticScene& p_scene,
                                     const ClearFrameOptions& p_options);
     RendererResult run_interactive_scene(const assets::CpuStaticScene& p_scene,
+                                         InputBus& p_input_bus,
+                                         const InteractiveSceneOptions& p_options);
+    RendererResult run_interactive_scene(assets::CpuStaticScene& p_scene,
                                          InputBus& p_input_bus,
                                          const InteractiveSceneOptions& p_options);
 } // namespace Wesd::rendering

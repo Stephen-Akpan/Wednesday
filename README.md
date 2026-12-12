@@ -105,6 +105,20 @@ Arrow keys orbit the view, `-` and `=` zoom, and Escape closes the window.
 GLFW events are translated into the engine input API before the controls read
 input state.
 
+Build and run the `TestApp` target to exercise the rewritten engine with the
+included spinning bird model:
+
+```powershell
+C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
+```
+
+Use `--backend vulkan` to select Vulkan, or `--frames 30` for a bounded run.
+The bird rotates around its vertical axis while the arrow keys orbit the view.
+`TestApp` derives from `Wesd::Project` and implements the same
+`initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
+interactive renderer invokes `process` every frame; `--frames` is optional and
+exists for automated tests.
+
 Run a repeatable, bounded renderer benchmark against a scene:
 
 ```powershell

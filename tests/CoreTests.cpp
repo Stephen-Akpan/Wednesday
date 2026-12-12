@@ -1,6 +1,7 @@
 #include "TestAssertions.hpp"
 #include "TestRunner.hpp"
 
+#include "wednesday/application/Project.hpp"
 #include "wednesday/core/EngineContext.hpp"
 #include "wednesday/core/Logger.hpp"
 
@@ -53,6 +54,53 @@ namespace Wesd::tests
             require(rejected, "zero worker count was accepted");
         }
 
+        class TestProject final : public Project
+        {
+        public:
+            using Project::Project;
+
+            void initialise() override
+            {
+                Project::initialise();
+                ++initialise_count;
+            }
+
+            bool process(float p_delta) override
+            {
+                ++process_count;
+                return Project::process(p_delta);
+            }
+
+            void finalise() override
+            {
+                ++finalise_count;
+                Project::finalise();
+            }
+
+            int initialise_count = 0;
+            int process_count = 0;
+            int finalise_count = 0;
+        };
+
+        void project_lifecycle_runs_in_client_order(const TestOptions&)
+        {
+            TestProject project({ "Test", 640, 480 });
+            require(project.configuration().title == "Test", "project title was not retained");
+            require(!project.is_initialised(), "project started initialised");
+
+            project.initialise();
+            require(project.is_initialised(), "project did not initialise");
+            require(project.process(1.0f / 60.0f), "project stopped unexpectedly");
+            project.request_quit();
+            require(!project.process(1.0f / 60.0f), "project did not honor quit request");
+            project.finalise();
+
+            require(project.initialise_count == 1, "project initialise callback count was wrong");
+            require(project.process_count == 2, "project process callback count was wrong");
+            require(project.finalise_count == 1, "project finalise callback count was wrong");
+            require(!project.is_initialised(), "project did not finalise");
+        }
+
         void empty_test_selection_fails(const TestOptions& p_options)
         {
             std::ostringstream output;
@@ -85,6 +133,7 @@ namespace Wesd::tests
         r_tests.push_back({ "core", "logger-format", logger_formats_and_serializes_records });
         r_tests.push_back({ "core", "engine-shutdown", engine_context_shuts_down_explicitly });
         r_tests.push_back({ "core", "invalid-configuration", invalid_engine_configuration_fails_explicitly });
+        r_tests.push_back({ "core", "project-lifecycle", project_lifecycle_runs_in_client_order });
         r_tests.push_back({ "core", "zero-tests-fails", empty_test_selection_fails });
         r_tests.push_back({ "core", "failure-propagation", test_runner_propagates_failures });
     }
