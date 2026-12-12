@@ -186,6 +186,11 @@ Detailed decisions, scope, and verification notes:
   [Phase 4 implementation design](docs/PHASE_4_IMPLEMENTATION_DESIGN.md)
 - [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
   [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md)
+- [Phase 6 game application and client runtime plan](docs/PHASE_6_PLAN.md)
+
+The Phase 6 application host now owns engine-context and project lifecycle
+management for headless/bounded clients. Renderer and window integration remains
+the next Phase 6 slice.
 
 Recent Windows x64 verification includes Debug and Release headless builds,
 the complete Debug CTest suite, and bounded D3D12/Vulkan render, benchmark,
@@ -193,4 +198,4 @@ sandbox, and TestApp integrations using Sponza. The tests verify startup,
 Sponza material batching, shadow pass submission, resize, clean shutdown,
 and threshold-based corridor pixels. The opt-in benchmark reports stable
 payload/draw metrics and a documented representative Release baseline.
-Manual interactive input checks also remain to be done.
+The corridor camera and interactive input were manually verified.

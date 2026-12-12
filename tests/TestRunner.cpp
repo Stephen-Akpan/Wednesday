@@ -7,6 +7,7 @@
 namespace Wesd::tests
 {
     void register_core_tests(std::vector<TestCase>& r_tests);
+    void register_application_host_tests(std::vector<TestCase>& r_tests);
     void register_asset_pipeline_tests(std::vector<TestCase>& r_tests);
     void register_camera_tests(std::vector<TestCase>& r_tests);
     void register_gltf_importer_tests(std::vector<TestCase>& r_tests);
@@ -22,6 +23,7 @@ namespace Wesd::tests
     std::vector<TestCase> make_test_cases()
     {
         std::vector<TestCase> tests;
+        register_application_host_tests(tests);
         register_core_tests(tests);
         register_asset_pipeline_tests(tests);
         register_camera_tests(tests);

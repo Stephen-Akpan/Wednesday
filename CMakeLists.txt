@@ -98,6 +98,7 @@ target_include_directories(wednesday_math INTERFACE include)
 target_compile_features(wednesday_math INTERFACE cxx_std_20)
 
 add_library(wednesday_core
+    src/application/ApplicationHost.cpp
     src/application/Project.cpp
     src/core/EngineContext.cpp
     src/core/input/InputBus.cpp
@@ -129,6 +130,7 @@ add_executable(wednesday
     tools/cli/main.cpp
     tests/CoreTests.cpp
     tests/AssetPipelineTests.cpp
+    tests/ApplicationHostTests.cpp
     tests/CameraTests.cpp
     tests/GltfImporterTests.cpp
     tests/InputTests.cpp

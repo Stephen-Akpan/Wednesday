@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
+Complete. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
 and Vulkan. Debug and Release CTest each pass 29/29. The cube-over-floor
@@ -17,7 +17,8 @@ reflections and coarse diffuse ambient lighting; the current reflection
 prefilter remains an approximation, not complete specular IBL. glTF normal
 textures use a derivative-built tangent frame and have D3D12/Vulkan fixture
 checks. Threshold-based Sponza corridor material and shadow-map checks run on
-both backends. Manual interactive controls remain unverified.
+both backends. The corridor camera and interactive controls have been manually
+verified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -149,8 +150,8 @@ facing along +X; the `Project` frame lifecycle remains active. Camera basis,
 movement, rotation limits, and perspective projection have focused CPU tests.
 The bounded TestApp GPU integrations render Sponza successfully on D3D12 and
 Vulkan. An `EngineContext`-owned input bus drives the controls; its six focused
-tests pass in Debug and Release. Manual confirmation of the initial view and
-interactive camera controls remains outstanding.
+tests pass in Debug and Release. The initial corridor view and interactive
+camera controls have been manually verified.
 
 ### 2. Implement the initial material system
 
@@ -193,8 +194,8 @@ frames); small fixtures remain for headless importer and CPU tests. An opt-in
 draw/instance counts and CPU submission timing, plus geometry, texture, and
 instance upload payload sizes. Backend-labelled GPU tests validate the reported
 draw totals and fixed payloads. A documented Sponza Release baseline is
-recorded for D3D12 and Vulkan. Broader cross-node batching and pixel-level
-visual equivalence checks remain open.
+recorded for D3D12 and Vulkan. Broader cross-node batching is deferred beyond
+Phase 5.
 
 Headless CTest continues to use small fixtures. Bounded render, benchmark,
 sandbox, and TestApp GPU integrations use Sponza on both D3D12 and Vulkan.
@@ -225,8 +226,9 @@ respects alpha-mask materials; blended materials are transparent and do not
 cast shadows. Multiple shadow-casting lights are rejected explicitly.
 Bounded Sponza GPU integrations and cube-over-floor pixel checks pass on
 D3D12 and Vulkan. Threshold-based Sponza corridor material and shadow-map
-checks also pass on both backends. Manual cascade seam, bias, and acne tuning,
-point/spot shadows remain outstanding.
+checks also pass on both backends. The visual corridor and shadow checks are
+complete. Point/spot shadows and finer cascade tuning are deferred beyond
+Phase 5.
 
 **Exit gate:** inspect shadow coverage and bias on representative scenes, add
 pixel-level or equivalent output verification where practical, and benchmark

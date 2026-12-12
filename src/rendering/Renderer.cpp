@@ -524,7 +524,7 @@ cbuffer MaterialConstants
     float MetallicFactor;
     float RoughnessFactor;
     float NormalScale;
-    float3 MaterialPadding;
+    float4 MaterialPadding;
 };
 
 struct DirectionalLight
@@ -1026,9 +1026,10 @@ void main(in PSInput Input)
             float metallic_factor = 1.0f;
             float roughness_factor = 1.0f;
             float normal_scale = 1.0f;
-            std::array<float, 3> padding{};
+            std::array<std::uint8_t, 12> padding0{};
+            std::array<float, 4> padding{};
         };
-        static_assert(sizeof(MaterialConstants) == 48);
+        static_assert(sizeof(MaterialConstants) == 64);
 
         struct alignas(16) GpuDirectionalLight
         {
