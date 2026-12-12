@@ -132,11 +132,14 @@ snapshot; resize and shutdown release or retain resources according to a
 documented lifetime rule.
 
 **Current status:** the sandbox client, interactive view controls, resize
-handling, and bounded GPU tests are implemented. CPU view tests pass, and
-optional-renderer Debug/Release builds plus bounded D3D12/Vulkan integration
-tests pass. An `EngineContext`-owned input bus now drives those controls;
-its six focused tests pass in Debug and Release. Manual interactive control
-checks remain outstanding.
+handling, and bounded GPU tests are implemented. TestApp now defaults to
+Sponza with a perspective free-look camera configured at the corridor center,
+facing along +X; the `Project` frame lifecycle remains active. Camera basis,
+movement, rotation limits, and perspective projection have focused CPU tests.
+The bounded TestApp GPU integrations render Sponza successfully on D3D12 and
+Vulkan. An `EngineContext`-owned input bus drives the controls; its six focused
+tests pass in Debug and Release. Manual confirmation of the initial view and
+interactive camera controls remains outstanding.
 
 ### 2. Implement the initial material system
 

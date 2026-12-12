@@ -9,6 +9,7 @@
 
 #include "wednesday/rendering/Renderer.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
+#include "wednesday/rendering/FreeLookCameraController.hpp"
 
 #include "wednesday/assets/AssetPipeline.hpp"
 
@@ -186,9 +187,10 @@ struct VSInput
     float4 TransformX : ATTRIB3;
     float4 TransformY : ATTRIB4;
     float4 TransformZ : ATTRIB5;
-    float3 NormalTransformX : ATTRIB6;
-    float3 NormalTransformY : ATTRIB7;
-    float3 NormalTransformZ : ATTRIB8;
+    float4 TransformW : ATTRIB6;
+    float3 NormalTransformX : ATTRIB7;
+    float3 NormalTransformY : ATTRIB8;
+    float3 NormalTransformZ : ATTRIB9;
 };
 
 struct PSInput
@@ -203,7 +205,8 @@ void main(in VSInput Input, out PSInput Output)
     float4 Position = float4(Input.Position, 1.0);
     Output.Position = float4(dot(Position, Input.TransformX),
                              dot(Position, Input.TransformY),
-                             dot(Position, Input.TransformZ), 1.0);
+                             dot(Position, Input.TransformZ),
+                             dot(Position, Input.TransformW));
     Output.TexCoord = Input.TexCoord;
     Output.Normal = float3(dot(Input.Normal, Input.NormalTransformX),
                            dot(Input.Normal, Input.NormalTransformY),
@@ -334,9 +337,10 @@ void main(in PSInput Input, out PSOutput Output)
                 {3, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {4, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {5, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
-                {6, 1, 3, Diligent::VT_FLOAT32, Diligent::False},
+                {6, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {7, 1, 3, Diligent::VT_FLOAT32, Diligent::False},
-                {8, 1, 3, Diligent::VT_FLOAT32, Diligent::False}};
+                {8, 1, 3, Diligent::VT_FLOAT32, Diligent::False},
+                {9, 1, 3, Diligent::VT_FLOAT32, Diligent::False}};
             for (std::size_t index = 3; index < std::size(layout); ++index)
             {
                 layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
@@ -436,6 +440,7 @@ void main(in PSInput Input, out PSOutput Output)
 
         bool make_lighting_constants(const std::vector<DirectionalLight>& p_lights,
                                      const RenderView& p_view,
+                                     const Camera* p_camera,
                                      LightingConstants& r_constants,
                                      std::string& r_diagnostic)
         {
@@ -447,9 +452,12 @@ void main(in PSInput Input, out PSOutput Output)
             }
 
             const float cos_pitch = std::cos(p_view.pitch_radians);
-            const math::Vector3 view_direction{cos_pitch * std::sin(p_view.yaw_radians),
-                                               std::sin(p_view.pitch_radians),
-                                               cos_pitch * std::cos(p_view.yaw_radians)};
+            const math::Vector3 default_view_direction{
+                cos_pitch * std::sin(p_view.yaw_radians),
+                std::sin(p_view.pitch_radians),
+                cos_pitch * std::cos(p_view.yaw_radians)};
+            const math::Vector3 view_direction =
+                p_camera == nullptr ? default_view_direction : -p_camera->forward();
             r_constants = {};
             r_constants.view_direction = {view_direction.x, view_direction.y,
                                            view_direction.z, 0.0f};
@@ -894,12 +902,25 @@ void main(in PSInput Input, out PSOutput Output)
                                   assets::CpuStaticScene* p_mutable_scene,
                                   const std::function<bool(float)>* p_frame_update,
                                   bool p_interactive = false, bool p_frame_limited = false,
-                                  InputBus* p_input_bus = nullptr)
+                                  InputBus* p_input_bus = nullptr,
+                                  const Camera* p_camera = nullptr,
+                                  bool p_free_look_camera = false)
         {
             RendererResult result;
             if (p_interactive && p_input_bus == nullptr)
             {
                 result.diagnostic = "Interactive rendering requires an input bus.";
+                return result;
+            }
+            if (p_free_look_camera && (!p_interactive || p_camera == nullptr))
+            {
+                result.diagnostic =
+                    "Free-look camera controls require an interactive explicit camera.";
+                return result;
+            }
+            if (p_camera != nullptr && !p_camera->is_valid())
+            {
+                result.diagnostic = "Camera perspective parameters are invalid.";
                 return result;
             }
             if (p_options.backend != RendererBackend::D3D12 &&
@@ -916,10 +937,14 @@ void main(in PSInput Input, out PSOutput Output)
                     "Frame count and window dimensions must be positive and fit the window API.";
                 return result;
             }
+            std::optional<Camera> camera;
+            if (p_camera != nullptr)
+                camera = *p_camera;
             if (p_scene != nullptr)
             {
                 LightingConstants initial_lighting;
                 if (!make_lighting_constants(p_options.directional_lights, RenderView{},
+                                             camera ? &*camera : nullptr,
                                              initial_lighting, result.diagnostic))
                     return result;
             }
@@ -1100,6 +1125,8 @@ void main(in PSInput Input, out PSOutput Output)
             std::uint32_t prepared_height = 0;
             bool scene_data_dirty = true;
             RenderView view;
+            FreeLookCameraController free_look_controller;
+            bool cursor_captured = false;
             bool was_minimized = false;
             bool resize_requested = false;
             int initial_framebuffer_width = 0;
@@ -1126,45 +1153,66 @@ void main(in PSInput Input, out PSOutput Output)
                     const float elapsed = std::min(
                         std::chrono::duration<float>(now - previous_frame_time).count(), 0.1f);
                     previous_frame_time = now;
-                    const float yaw_direction =
-                        (p_input_bus->is_key_down(KeyCode::Right) ? 1.0f : 0.0f) -
-                        (p_input_bus->is_key_down(KeyCode::Left) ? 1.0f : 0.0f);
-                    const float pitch_direction =
-                        (p_input_bus->is_key_down(KeyCode::Up) ? 1.0f : 0.0f) -
-                        (p_input_bus->is_key_down(KeyCode::Down) ? 1.0f : 0.0f);
-                    const float zoom_direction =
-                        (p_input_bus->is_key_down(KeyCode::Minus) ||
-                                 p_input_bus->is_key_down(KeyCode::KeypadSubtract)
-                             ? 1.0f
-                             : 0.0f) -
-                        (p_input_bus->is_key_down(KeyCode::Equal) ||
-                                 p_input_bus->is_key_down(KeyCode::KeypadAdd)
-                             ? 1.0f
-                             : 0.0f);
-                    if (yaw_direction != 0.0f || pitch_direction != 0.0f || zoom_direction != 0.0f)
+                    if (p_free_look_camera)
                     {
-                        constexpr float camera_speed = 1.2f;
-                        constexpr float max_pitch = 1.4f;
-                        constexpr float min_scale = 0.1f;
-                        constexpr float max_scale = 10.0f;
-                        constexpr float full_turn = 6.2831853072f;
-                        view.yaw_radians = std::remainder(
-                            view.yaw_radians + yaw_direction * camera_speed * elapsed, full_turn);
-                        view.pitch_radians = std::clamp(
-                            view.pitch_radians + pitch_direction * camera_speed * elapsed,
-                            -max_pitch, max_pitch);
-                        view.orthographic_scale =
-                            std::clamp(view.orthographic_scale *
-                                           std::exp(zoom_direction * camera_speed * elapsed),
-                                       min_scale, max_scale);
-                        scene_data_dirty = true;
+                        const bool should_capture_cursor =
+                            p_input_bus->is_focused() &&
+                            p_input_bus->is_mouse_button_down(MouseButton::Right);
+                        if (should_capture_cursor != cursor_captured)
+                        {
+                            glfwSetInputMode(window.get(), GLFW_CURSOR,
+                                             should_capture_cursor
+                                                 ? GLFW_CURSOR_DISABLED
+                                                 : GLFW_CURSOR_NORMAL);
+                            cursor_captured = should_capture_cursor;
+                        }
+                        if (free_look_controller.update(*camera, *p_input_bus, elapsed))
+                            scene_data_dirty = true;
                     }
-                    if (p_mutable_scene != nullptr && p_frame_update != nullptr &&
-                        *p_frame_update)
+                    else if (!camera)
+                    {
+                        const float yaw_direction =
+                            (p_input_bus->is_key_down(KeyCode::Right) ? 1.0f : 0.0f) -
+                            (p_input_bus->is_key_down(KeyCode::Left) ? 1.0f : 0.0f);
+                        const float pitch_direction =
+                            (p_input_bus->is_key_down(KeyCode::Up) ? 1.0f : 0.0f) -
+                            (p_input_bus->is_key_down(KeyCode::Down) ? 1.0f : 0.0f);
+                        const float zoom_direction =
+                            (p_input_bus->is_key_down(KeyCode::Minus) ||
+                                     p_input_bus->is_key_down(KeyCode::KeypadSubtract)
+                                 ? 1.0f
+                                 : 0.0f) -
+                            (p_input_bus->is_key_down(KeyCode::Equal) ||
+                                     p_input_bus->is_key_down(KeyCode::KeypadAdd)
+                                 ? 1.0f
+                                 : 0.0f);
+                        if (yaw_direction != 0.0f || pitch_direction != 0.0f ||
+                            zoom_direction != 0.0f)
+                        {
+                            constexpr float camera_speed = 1.2f;
+                            constexpr float max_pitch = 1.4f;
+                            constexpr float min_scale = 0.1f;
+                            constexpr float max_scale = 10.0f;
+                            constexpr float full_turn = 6.2831853072f;
+                            view.yaw_radians = std::remainder(
+                                view.yaw_radians + yaw_direction * camera_speed * elapsed,
+                                full_turn);
+                            view.pitch_radians = std::clamp(
+                                view.pitch_radians + pitch_direction * camera_speed * elapsed,
+                                -max_pitch, max_pitch);
+                            view.orthographic_scale =
+                                std::clamp(view.orthographic_scale *
+                                               std::exp(zoom_direction * camera_speed * elapsed),
+                                           min_scale, max_scale);
+                            scene_data_dirty = true;
+                        }
+                    }
+                    if (p_frame_update != nullptr && *p_frame_update)
                     {
                         if (!(*p_frame_update)(elapsed))
                             glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
-                        scene_data_dirty = true;
+                        if (p_mutable_scene != nullptr)
+                            scene_data_dirty = true;
                     }
                 }
                 int width = 0;
@@ -1222,8 +1270,11 @@ void main(in PSInput Input, out PSOutput Output)
                      prepared_height != static_cast<std::uint32_t>(height)))
                 {
                     const auto preparation_start = std::chrono::steady_clock::now();
-                    const RenderScenePreparation prepared = prepare_static_scene(
-                        *p_scene, static_cast<float>(width) / static_cast<float>(height), view);
+                    const float aspect_ratio =
+                        static_cast<float>(width) / static_cast<float>(height);
+                    const RenderScenePreparation prepared = camera
+                        ? prepare_static_scene(*p_scene, aspect_ratio, *camera)
+                        : prepare_static_scene(*p_scene, aspect_ratio, view);
                     if (result.benchmark)
                     {
                         const auto preparation_end = std::chrono::steady_clock::now();
@@ -1332,7 +1383,8 @@ void main(in PSInput Input, out PSOutput Output)
                 if (p_scene != nullptr)
                 {
                     LightingConstants lighting;
-                    if (!make_lighting_constants(p_options.directional_lights, view, lighting,
+                    if (!make_lighting_constants(p_options.directional_lights, view,
+                                                 camera ? &*camera : nullptr, lighting,
                                                  result.diagnostic) ||
                         !update_lighting_constants(context, scene_gpu_resources.lighting_constants,
                                                    lighting, result.diagnostic) ||
@@ -1480,8 +1532,10 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
-        return run_frames(frame_options, &p_scene, nullptr, nullptr, true,
-                          p_options.frame_limit.has_value(), &p_input_bus);
+        return run_frames(frame_options, &p_scene, nullptr, &p_options.frame_update, true,
+                          p_options.frame_limit.has_value(), &p_input_bus,
+                          p_options.camera ? &*p_options.camera : nullptr,
+                          p_options.free_look_camera);
     }
 
     RendererResult run_interactive_scene(assets::CpuStaticScene& p_scene,
@@ -1502,6 +1556,8 @@ void main(in PSInput Input, out PSOutput Output)
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
         return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
-                          p_options.frame_limit.has_value(), &p_input_bus);
+                          p_options.frame_limit.has_value(), &p_input_bus,
+                          p_options.camera ? &*p_options.camera : nullptr,
+                          p_options.free_look_camera);
     }
 } // namespace Wesd::rendering

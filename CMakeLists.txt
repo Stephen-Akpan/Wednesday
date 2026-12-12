@@ -104,6 +104,7 @@ add_library(wednesday_core
     src/core/WorkerPool.cpp
     src/assets/AssetPipeline.cpp
     src/assets/GltfStaticSceneImporter.cpp
+    src/rendering/Camera.cpp
     src/rendering/RenderSceneData.cpp
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
@@ -126,6 +127,7 @@ add_executable(wednesday
     tools/cli/main.cpp
     tests/CoreTests.cpp
     tests/AssetPipelineTests.cpp
+    tests/CameraTests.cpp
     tests/GltfImporterTests.cpp
     tests/InputTests.cpp
     tests/MathTests.cpp

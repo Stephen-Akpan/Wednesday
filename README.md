@@ -110,17 +110,18 @@ Arrow keys orbit the view, `-` and `=` zoom, and Escape closes the window.
 GLFW events are translated into the engine input API before the controls read
 input state.
 
-Build and run the `TestApp` target to exercise the rewritten engine with the
-included spinning Katana model and directional lights:
+Build and run the `TestApp` target to inspect Sponza from its main corridor with
+a free-look camera and directional lights:
 
 ```powershell
 C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
 ```
 
-Use `--scene .\tests\fixtures\sponza.glb` to select Sponza, `--backend vulkan`
-to select Vulkan, or `--frames 30` for a bounded run. The selected scene rotates
-around its root while the arrow keys orbit the view. GPU integration tests use
-Sponza; small fixtures remain for headless importer and CPU tests.
+Use `--scene .\tests\fixtures\katana.glb` to select Katana, `--backend vulkan`
+to select Vulkan, or `--frames 30` for a bounded run. Hold the right mouse
+button to look; WASD moves, Space/Control move vertically, Shift moves faster,
+and Escape closes. GPU integration tests use Sponza; small fixtures remain for
+headless importer and CPU tests.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

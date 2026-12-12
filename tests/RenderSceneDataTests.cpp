@@ -255,6 +255,32 @@ namespace Wesd::tests
                     "non-finite camera view was accepted");
         }
 
+        void prepares_perspective_camera_clip_transforms(const TestOptions&)
+        {
+            const assets::CpuStaticScene scene = make_triangle_scene();
+            const rendering::Camera camera(
+                {0.0f, 0.0f, 2.0f}, 0.0f, 0.0f, math::pi * 0.5f, 0.1f, 10.0f);
+            const auto prepared = rendering::prepare_static_scene(scene, 1.0f, camera);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
+                    "perspective camera produced invalid render data");
+
+            const rendering::RenderInstance& instance = prepared.data->instances.front();
+            const rendering::RenderVertex& vertex = prepared.data->vertices[1];
+            const float clip_x = vertex.position[0] * instance.clip_transform_x[0] +
+                                 vertex.position[1] * instance.clip_transform_x[1] +
+                                 vertex.position[2] * instance.clip_transform_x[2] +
+                                 instance.clip_transform_x[3];
+            const float clip_w = vertex.position[0] * instance.clip_transform_w[0] +
+                                 vertex.position[1] * instance.clip_transform_w[1] +
+                                 vertex.position[2] * instance.clip_transform_w[2] +
+                                 instance.clip_transform_w[3];
+            require(std::abs(clip_x / clip_w - 0.5f) < 0.001f,
+                    "perspective camera did not divide clip position by depth");
+            require(clip_w > camera.near_clip() && clip_w < camera.far_clip(),
+                    "perspective camera did not preserve positive view-space depth");
+        }
+
         void prepares_alpha_mask_materials_and_rejects_invalid_cutoffs(const TestOptions&)
         {
             assets::CpuStaticScene scene = make_triangle_scene();
@@ -335,6 +361,8 @@ namespace Wesd::tests
             {"render-data", "submission-data-validation", validates_render_scene_submission_data});
         r_tests.push_back({"render-data", "interactive-view-data",
                            prepares_scene_for_changed_and_rejects_invalid_views});
+        r_tests.push_back({"render-data", "perspective-camera",
+                           prepares_perspective_camera_clip_transforms});
         r_tests.push_back({"render-data", "alpha-mask-material",
                            prepares_alpha_mask_materials_and_rejects_invalid_cutoffs});
         r_tests.push_back({"render-data", "directional-light-validation",

@@ -71,8 +71,11 @@ namespace Wesd::rendering
         };
     } // namespace
 
-    RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
-                                                float p_aspect_ratio, const RenderView& p_view)
+    namespace
+    {
+    RenderScenePreparation prepare_static_scene_impl(
+        const assets::CpuStaticScene& p_scene, float p_aspect_ratio,
+        const RenderView& p_view, const Camera* p_camera)
     {
         RenderScenePreparation result;
         if (!std::isfinite(p_aspect_ratio) || p_aspect_ratio <= 0.0f)
@@ -80,10 +83,16 @@ namespace Wesd::rendering
             result.diagnostic = "Camera aspect ratio must be finite and positive.";
             return result;
         }
+        if (p_camera != nullptr && !p_camera->is_valid())
+        {
+            result.diagnostic = "Camera perspective parameters are invalid.";
+            return result;
+        }
         constexpr float max_pitch = 1.5533430343f;
-        if (!std::isfinite(p_view.yaw_radians) || !std::isfinite(p_view.pitch_radians) ||
-            !std::isfinite(p_view.orthographic_scale) ||
-            std::abs(p_view.pitch_radians) >= max_pitch || p_view.orthographic_scale <= 0.0f)
+        if (p_camera == nullptr &&
+            (!std::isfinite(p_view.yaw_radians) || !std::isfinite(p_view.pitch_radians) ||
+             !std::isfinite(p_view.orthographic_scale) ||
+             std::abs(p_view.pitch_radians) >= max_pitch || p_view.orthographic_scale <= 0.0f))
         {
             result.diagnostic =
                 "Camera view must have finite yaw, a supported pitch, and positive scale.";
@@ -246,11 +255,17 @@ namespace Wesd::rendering
         }
 
         const float cos_pitch = std::cos(p_view.pitch_radians);
-        const math::Vector3 backward{cos_pitch * std::sin(p_view.yaw_radians),
-                                     std::sin(p_view.pitch_radians),
-                                     cos_pitch * std::cos(p_view.yaw_radians)};
-        const math::Vector3 right = math::Vector3(0.0f, 1.0f, 0.0f).cross(backward).normalized();
-        const math::Vector3 up = backward.cross(right).normalized();
+        const math::Vector3 default_backward{cos_pitch * std::sin(p_view.yaw_radians),
+                                             std::sin(p_view.pitch_radians),
+                                             cos_pitch * std::cos(p_view.yaw_radians)};
+        const math::Vector3 backward =
+            p_camera == nullptr ? default_backward : -p_camera->forward();
+        const math::Vector3 right = p_camera == nullptr
+            ? math::Vector3(0.0f, 1.0f, 0.0f).cross(backward).normalized()
+            : p_camera->right();
+        const math::Vector3 up = p_camera == nullptr
+            ? backward.cross(right).normalized()
+            : p_camera->up();
         float min_x = std::numeric_limits<float>::max();
         float max_x = std::numeric_limits<float>::lowest();
         float min_y = std::numeric_limits<float>::max();
@@ -360,9 +375,12 @@ namespace Wesd::rendering
                         result.diagnostic = "Transformed vertex position is non-finite.";
                         return result;
                     }
-                    const float camera_x = world_position.dot(right);
-                    const float camera_y = world_position.dot(up);
-                    const float camera_z = world_position.dot(backward);
+                    const math::Vector3 relative_position = p_camera == nullptr
+                        ? world_position
+                        : world_position - p_camera->position();
+                    const float camera_x = relative_position.dot(right);
+                    const float camera_y = relative_position.dot(up);
+                    const float camera_z = relative_position.dot(backward);
                     if (!std::isfinite(camera_x) || !std::isfinite(camera_y) ||
                         !std::isfinite(camera_z))
                     {
@@ -370,12 +388,15 @@ namespace Wesd::rendering
                             "Scene camera projection overflowed for a transformed vertex.";
                         return result;
                     }
-                    min_x = std::min(min_x, camera_x);
-                    max_x = std::max(max_x, camera_x);
-                    min_y = std::min(min_y, camera_y);
-                    max_y = std::max(max_y, camera_y);
-                    min_z = std::min(min_z, camera_z);
-                    max_z = std::max(max_z, camera_z);
+                    if (p_camera == nullptr)
+                    {
+                        min_x = std::min(min_x, camera_x);
+                        max_x = std::max(max_x, camera_x);
+                        min_y = std::min(min_y, camera_y);
+                        max_y = std::max(max_y, camera_y);
+                        min_z = std::min(min_z, camera_z);
+                        max_z = std::max(max_z, camera_z);
+                    }
                 }
             }
             has_geometry = true;
@@ -387,30 +408,57 @@ namespace Wesd::rendering
             return result;
         }
 
-        const float center_x = min_x * 0.5f + max_x * 0.5f;
-        const float center_y = min_y * 0.5f + max_y * 0.5f;
-        const float center_z = min_z * 0.5f + max_z * 0.5f;
-        const float half_height = std::max(std::max(max_y * 0.5f - min_y * 0.5f,
-                                                    (max_x * 0.5f - min_x * 0.5f) / p_aspect_ratio),
-                                           math::epsilon) *
-                                  1.1f * p_view.orthographic_scale;
-        const float half_depth = std::max(max_z * 0.5f - min_z * 0.5f, math::epsilon) * 1.1f;
-        if (!std::isfinite(center_x) || !std::isfinite(center_y) || !std::isfinite(center_z) ||
-            !std::isfinite(half_height) || !std::isfinite(half_depth))
+        float center_x = 0.0f;
+        float center_y = 0.0f;
+        float center_z = 0.0f;
+        float half_height = 0.0f;
+        float half_depth = 0.0f;
+        if (p_camera == nullptr)
         {
-            result.diagnostic = "Scene camera bounds exceed the finite projection range.";
-            return result;
+            center_x = min_x * 0.5f + max_x * 0.5f;
+            center_y = min_y * 0.5f + max_y * 0.5f;
+            center_z = min_z * 0.5f + max_z * 0.5f;
+            half_height = std::max(std::max(max_y * 0.5f - min_y * 0.5f,
+                                            (max_x * 0.5f - min_x * 0.5f) /
+                                                p_aspect_ratio),
+                                   math::epsilon) *
+                          1.1f * p_view.orthographic_scale;
+            half_depth = std::max(max_z * 0.5f - min_z * 0.5f, math::epsilon) * 1.1f;
+            if (!std::isfinite(center_x) || !std::isfinite(center_y) ||
+                !std::isfinite(center_z) || !std::isfinite(half_height) ||
+                !std::isfinite(half_depth))
+            {
+                result.diagnostic = "Scene camera bounds exceed the finite projection range.";
+                return result;
+            }
         }
 
         const auto project_world = [&](const math::Vector3& p_position)
         {
+            if (p_camera != nullptr)
+            {
+                const math::Vector3 relative_position = p_position - p_camera->position();
+                const float camera_x = relative_position.dot(right);
+                const float camera_y = relative_position.dot(up);
+                const float camera_depth = relative_position.dot(p_camera->forward());
+                const float tan_half_fov =
+                    std::tan(p_camera->vertical_fov_radians() * 0.5f);
+                const float depth_range = p_camera->far_clip() - p_camera->near_clip();
+                return std::array<float, 4>{
+                    camera_x / (tan_half_fov * p_aspect_ratio),
+                    camera_y / tan_half_fov,
+                    camera_depth * p_camera->far_clip() / depth_range -
+                        p_camera->near_clip() * p_camera->far_clip() / depth_range,
+                    camera_depth};
+            }
             const float camera_x = p_position.dot(right);
             const float camera_y = p_position.dot(up);
             const float camera_z = p_position.dot(backward);
-            return std::array<float, 3>{
+            return std::array<float, 4>{
                 (camera_x - center_x) / (half_height * p_aspect_ratio),
                 (camera_y - center_y) / half_height,
-                0.5f - (camera_z - center_z) / (2.0f * half_depth)};
+                0.5f - (camera_z - center_z) / (2.0f * half_depth),
+                1.0f};
         };
 
         std::vector<PrimitiveBatchGroup> batch_groups;
@@ -515,9 +563,13 @@ namespace Wesd::rendering
                 instance.clip_transform_z[0] = clip_x[2] - clip_origin[2];
                 instance.clip_transform_z[1] = clip_y[2] - clip_origin[2];
                 instance.clip_transform_z[2] = clip_z[2] - clip_origin[2];
+                instance.clip_transform_w[0] = clip_x[3] - clip_origin[3];
+                instance.clip_transform_w[1] = clip_y[3] - clip_origin[3];
+                instance.clip_transform_w[2] = clip_z[3] - clip_origin[3];
                 instance.clip_transform_x[3] = clip_origin[0];
                 instance.clip_transform_y[3] = clip_origin[1];
                 instance.clip_transform_z[3] = clip_origin[2];
+                instance.clip_transform_w[3] = clip_origin[3];
                 math::Basis normal_basis;
                 try
                 {
@@ -548,6 +600,19 @@ namespace Wesd::rendering
         }
         result.data = std::move(draw_data);
         return result;
+    }
+    } // namespace
+
+    RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
+                                                float p_aspect_ratio, const RenderView& p_view)
+    {
+        return prepare_static_scene_impl(p_scene, p_aspect_ratio, p_view, nullptr);
+    }
+
+    RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
+                                                float p_aspect_ratio, const Camera& p_camera)
+    {
+        return prepare_static_scene_impl(p_scene, p_aspect_ratio, {}, &p_camera);
     }
 
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data)
@@ -604,6 +669,8 @@ namespace Wesd::rendering
                 !std::all_of(instance.clip_transform_y.begin(), instance.clip_transform_y.end(),
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.clip_transform_z.begin(), instance.clip_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.clip_transform_w.begin(), instance.clip_transform_w.end(),
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.normal_transform_x.begin(),
                              instance.normal_transform_x.end(),

@@ -2,17 +2,13 @@
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
 #include "wednesday/application/Project.hpp"
 #include "wednesday/core/EngineContext.hpp"
-#include "wednesday/math/Basis.hpp"
-#include "wednesday/math/Quaternion.hpp"
+#include "wednesday/math/Scalar.hpp"
 #include "wednesday/rendering/Renderer.hpp"
 
-#include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <filesystem>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -23,9 +19,6 @@
 namespace
 {
     constexpr int usage_error = 2;
-    constexpr float radians_per_second = 0.75f;
-    constexpr float full_turn = 6.2831853072f;
-
     struct AppOptions
     {
         Wesd::rendering::InteractiveSceneOptions renderer;
@@ -64,19 +57,6 @@ namespace
                     "] " + import_error->source_path.string() + " (" + import_error->stage +
                     "): " + import_error->message);
             }
-
-            const auto named_root = std::find_if(
-                m_scene.nodes.begin(), m_scene.nodes.end(),
-                [](const Wesd::assets::CpuSceneNode& p_node)
-                { return p_node.name == "RootNode"; });
-            if (named_root != m_scene.nodes.end())
-                m_root_index = static_cast<std::size_t>(
-                    std::distance(m_scene.nodes.begin(), named_root));
-            else if (!m_scene.root_nodes.empty())
-                m_root_index = m_scene.root_nodes.front();
-            else
-                throw std::runtime_error("Imported scene does not contain a root node.");
-            m_initial_transform = m_scene.nodes[m_root_index].local_transform;
         }
 
         bool process(float p_delta) override
@@ -85,15 +65,6 @@ namespace
                 return false;
 
             ++m_frames_processed;
-            m_rotation_radians =
-                std::remainder(m_rotation_radians + p_delta * radians_per_second, full_turn);
-            const Wesd::math::Quaternion rotation =
-                Wesd::math::Quaternion::from_axis_angle({0.0f, 1.0f, 0.0f},
-                                                        m_rotation_radians);
-            m_scene.nodes[m_root_index].local_transform =
-                Wesd::math::Transform3D{Wesd::math::Basis::from_quaternion(rotation) *
-                                            m_initial_transform.basis,
-                                        m_initial_transform.origin};
             if (m_frame_limit && m_frames_processed >= *m_frame_limit)
                 request_quit();
             return is_running();
@@ -109,10 +80,7 @@ namespace
         std::filesystem::path m_scene_path;
         std::optional<std::size_t> m_frame_limit;
         Wesd::assets::CpuStaticScene m_scene;
-        std::size_t m_root_index = 0;
         std::size_t m_frames_processed = 0;
-        Wesd::math::Transform3D m_initial_transform;
-        float m_rotation_radians = 0.0f;
     };
 
     bool parse_options(int argc, char** argv, AppOptions& r_options)
@@ -220,8 +188,8 @@ namespace
     void print_usage()
     {
         std::cerr << "Usage: TestApp [--scene path] [--backend d3d12|vulkan] [--frames N]\n"
-                  << "The scene rotates under directional lights. Arrow keys orbit, -/= zoom, "
-                     "Escape closes.\n";
+                  << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
+                     "move vertically, Shift moves faster, Escape closes.\n";
     }
 } // namespace
 
@@ -245,7 +213,7 @@ int main(int argc, char** argv)
         Wesd::EngineContext engine({1, 8}, std::cerr);
         const std::filesystem::path scene_path = options.scene_path.empty()
             ? std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
-                  "tests" / "fixtures" / "katana.glb"
+                  "tests" / "fixtures" / "sponza.glb"
             : options.scene_path;
         TestProject project(engine, { "TestApp", options.renderer.width,
                                       options.renderer.height }, scene_path,
@@ -255,14 +223,19 @@ int main(int argc, char** argv)
             {{-0.45f, -1.0f, -0.3f}, {1.0f, 0.86f, 0.68f}, 2.0f},
             {{0.65f, -0.25f, 0.7f}, {0.35f, 0.52f, 1.0f}, 1.4f}
         };
+        options.renderer.camera = Wesd::rendering::Camera(
+            {0.0f, 1.55f, 0.0f}, -Wesd::math::pi * 0.5f, 0.0f,
+            Wesd::math::radians(70.0f), 0.05f, 100.0f);
+        options.renderer.free_look_camera = true;
         options.renderer.frame_update =
             [&project](float p_delta)
         {
             return project.process(p_delta);
         };
 
+        const Wesd::assets::CpuStaticScene& scene = project.scene();
         const Wesd::rendering::RendererResult result =
-            Wesd::rendering::run_interactive_scene(project.scene(), engine.input(),
+            Wesd::rendering::run_interactive_scene(scene, engine.input(),
                                                    options.renderer);
         project.finalise();
         engine.shutdown();

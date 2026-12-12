@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wednesday/rendering/Camera.hpp"
 #include "wednesday/math/Vector3.hpp"
 
 #include <array>
@@ -44,6 +45,7 @@ namespace Wesd::rendering
         std::array<float, 4> clip_transform_x{};
         std::array<float, 4> clip_transform_y{};
         std::array<float, 4> clip_transform_z{};
+        std::array<float, 4> clip_transform_w{0.0f, 0.0f, 0.0f, 1.0f};
         std::array<float, 3> normal_transform_x{1.0f, 0.0f, 0.0f};
         std::array<float, 3> normal_transform_y{0.0f, 1.0f, 0.0f};
         std::array<float, 3> normal_transform_z{0.0f, 0.0f, 1.0f};
@@ -88,6 +90,9 @@ namespace Wesd::rendering
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
                                                 float p_aspect_ratio,
                                                 const RenderView& p_view = {});
+    RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
+                                                float p_aspect_ratio,
+                                                const Camera& p_camera);
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data);
     RenderSceneValidation validate_directional_lights(
         const std::vector<DirectionalLight>& p_lights);
