@@ -6,7 +6,7 @@ Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
 and Vulkan. Debug and Release CTest each pass 19/19. Pixel-level material
-output and manual interactive controls remain unverified.
+and shadow output, plus manual interactive controls, remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -201,17 +201,25 @@ Add Forward+ tiled light culling after scenes and benchmarks demonstrate that
 the simpler light path is a bottleneck. Select tile size, limits, and fallback
 behavior from measurements and documented GPU constraints.
 
-**Exit gate:** lights and shadows work in the supported material path on both
-backends, with bounded-resource diagnostics and a benchmark showing behavior
-as light counts increase.
+**Current status:** one directional light can cast shadows through a
+scene-fitted 2048 x 2048 depth map with 3 x 3 PCF. The depth pass respects
+alpha-mask materials; blended alpha continues to use the renderer's opaque
+fallback. Multiple shadow-casting lights are rejected explicitly. Bounded
+Sponza TestApp integrations verify shadow draw submission on D3D12 and Vulkan.
+Cascades, point/spot shadows, pixel-level output checks, and visual tuning of
+bias and acne remain outstanding.
+
+**Exit gate:** inspect shadow coverage and bias on representative scenes, add
+pixel-level or equivalent output verification where practical, and benchmark
+the shadow pass before expanding its light and filtering limits.
 
 ### 5. Introduce a render graph when multiple passes need it
 
-Once the main color/depth and shadow passes exist, evaluate a small render
-graph/pass scheduler for explicit dependencies, resource transitions,
-transient lifetimes, and resize. Prefer the smallest design that solves those
-observed needs. Do not make a generic graph a prerequisite for materials or
-basic instancing.
+The main color/depth and shadow passes now exist. Evaluate a small render
+graph/pass scheduler when pass dependencies, resource transitions, transient
+lifetimes, or resize handling become difficult to manage directly. Prefer the
+smallest design that solves those observed needs. Do not make a generic graph
+a prerequisite for materials or basic instancing.
 
 **Exit gate:** pass ordering and resource lifetime are explicit and tested;
 adding a pass does not require hidden global ordering or backend-specific

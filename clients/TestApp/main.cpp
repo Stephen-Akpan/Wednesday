@@ -223,6 +223,7 @@ int main(int argc, char** argv)
             {{-0.45f, -1.0f, -0.3f}, {1.0f, 0.86f, 0.68f}, 2.0f},
             {{0.65f, -0.25f, 0.7f}, {0.35f, 0.52f, 1.0f}, 1.4f}
         };
+        options.renderer.directional_lights.front().casts_shadows = true;
         options.renderer.camera = Wesd::rendering::Camera(
             {0.0f, 1.55f, 0.0f}, -Wesd::math::pi * 0.5f, 0.0f,
             Wesd::math::radians(70.0f), 0.05f, 100.0f);
@@ -248,7 +249,8 @@ int main(int argc, char** argv)
             return unavailable ? 77 : 1;
         }
 
-        std::cout << "Frames rendered: " << result.frames_rendered << '\n';
+        std::cout << "Frames rendered: " << result.frames_rendered
+                  << "; Shadow indexed draws: " << result.shadow_indexed_draws << '\n';
         for (const std::string& warning : result.warnings)
             std::cout << "Warning: " << warning << '\n';
         return 0;

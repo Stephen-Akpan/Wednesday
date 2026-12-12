@@ -18,12 +18,14 @@ namespace Wesd::assets
 namespace Wesd::rendering
 {
     inline constexpr std::size_t max_directional_lights = 4;
+    inline constexpr std::size_t max_shadow_casting_directional_lights = 1;
 
     struct DirectionalLight
     {
         math::Vector3 direction{-0.4f, -1.0f, -0.25f};
         math::Vector3 color{1.0f, 1.0f, 1.0f};
         float intensity = 1.0f;
+        bool casts_shadows = false;
     };
 
     struct RenderView
@@ -49,6 +51,10 @@ namespace Wesd::rendering
         std::array<float, 3> normal_transform_x{1.0f, 0.0f, 0.0f};
         std::array<float, 3> normal_transform_y{0.0f, 1.0f, 0.0f};
         std::array<float, 3> normal_transform_z{0.0f, 0.0f, 1.0f};
+        std::array<float, 4> shadow_transform_x{};
+        std::array<float, 4> shadow_transform_y{};
+        std::array<float, 4> shadow_transform_z{};
+        std::array<float, 4> shadow_transform_w{0.0f, 0.0f, 0.0f, 1.0f};
     };
 
     struct RenderBatch
@@ -89,10 +95,14 @@ namespace Wesd::rendering
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
                                                 float p_aspect_ratio,
-                                                const RenderView& p_view = {});
+                                                const RenderView& p_view = {},
+                                                std::optional<math::Vector3> p_shadow_direction =
+                                                    std::nullopt);
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
                                                 float p_aspect_ratio,
-                                                const Camera& p_camera);
+                                                const Camera& p_camera,
+                                                std::optional<math::Vector3> p_shadow_direction =
+                                                    std::nullopt);
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data);
     RenderSceneValidation validate_directional_lights(
         const std::vector<DirectionalLight>& p_lights);

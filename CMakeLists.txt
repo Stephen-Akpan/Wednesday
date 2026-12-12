@@ -292,7 +292,7 @@ if(BUILD_TESTING)
                 wednesday-test-app-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Frames rendered: 5"
+                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 125"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()

@@ -321,6 +321,60 @@ namespace Wesd::tests
             invalid_intensity.intensity = -1.0f;
             require(!rendering::validate_directional_lights({invalid_intensity}).succeeded(),
                     "negative directional-light intensity was accepted");
+
+            rendering::DirectionalLight first_caster;
+            first_caster.casts_shadows = true;
+            rendering::DirectionalLight second_caster = first_caster;
+            require(!rendering::validate_directional_lights(
+                         {first_caster, second_caster})
+                         .succeeded(),
+                    "multiple directional shadow casters were accepted");
+        }
+
+        void prepares_directional_shadow_transforms(const TestOptions&)
+        {
+            assets::CpuStaticScene scene = make_triangle_scene();
+            assets::CpuSceneNode translated_node;
+            translated_node.local_transform.origin = {4.0f, -3.0f, 2.0f};
+            translated_node.meshes = {0};
+            scene.nodes.push_back(translated_node);
+            const auto prepared = rendering::prepare_static_scene(
+                scene, 1.0f, rendering::RenderView{},
+                std::optional<math::Vector3>{{0.0f, -1.0f, 0.0f}});
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(rendering::validate_render_scene_data(*prepared.data).succeeded(),
+                    "directional light produced invalid shadow transforms");
+
+            const rendering::RenderInstance& instance = prepared.data->instances.front();
+            for (const rendering::RenderVertex& vertex : prepared.data->vertices)
+            {
+                const float x = vertex.position[0] * instance.shadow_transform_x[0] +
+                                vertex.position[1] * instance.shadow_transform_x[1] +
+                                vertex.position[2] * instance.shadow_transform_x[2] +
+                                instance.shadow_transform_x[3];
+                const float y = vertex.position[0] * instance.shadow_transform_y[0] +
+                                vertex.position[1] * instance.shadow_transform_y[1] +
+                                vertex.position[2] * instance.shadow_transform_y[2] +
+                                instance.shadow_transform_y[3];
+                const float z = vertex.position[0] * instance.shadow_transform_z[0] +
+                                vertex.position[1] * instance.shadow_transform_z[1] +
+                                vertex.position[2] * instance.shadow_transform_z[2] +
+                                instance.shadow_transform_z[3];
+                const float w = vertex.position[0] * instance.shadow_transform_w[0] +
+                                vertex.position[1] * instance.shadow_transform_w[1] +
+                                vertex.position[2] * instance.shadow_transform_w[2] +
+                                instance.shadow_transform_w[3];
+                require(std::abs(x) <= 1.0f && std::abs(y) <= 1.0f &&
+                            z >= 0.0f && z <= 1.0f && w == 1.0f,
+                        "vertical directional light produced an invalid shadow clip point");
+            }
+
+            const auto invalid = rendering::prepare_static_scene(
+                scene, 1.0f, rendering::RenderView{},
+                std::optional<math::Vector3>{{0.0f, 0.0f, 0.0f}});
+            require(!invalid.succeeded() &&
+                        invalid.diagnostic.find("non-zero") != std::string::npos,
+                    "zero directional shadow direction was accepted");
         }
 
         void validates_metallic_roughness_material_inputs(const TestOptions&)
@@ -367,6 +421,8 @@ namespace Wesd::tests
                            prepares_alpha_mask_materials_and_rejects_invalid_cutoffs});
         r_tests.push_back({"render-data", "directional-light-validation",
                            validates_directional_light_inputs});
+        r_tests.push_back({"render-data", "directional-shadow-transforms",
+                           prepares_directional_shadow_transforms});
         r_tests.push_back({"render-data", "metallic-roughness-validation",
                            validates_metallic_roughness_material_inputs});
     }

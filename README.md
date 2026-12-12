@@ -29,17 +29,20 @@ and its games is not a goal.
 - **Initial lighting:** glTF metallic/roughness factors and packed G/B texture
   channels are shaded with a Cook-Torrance/GGX direct-light model and up to
   four directional lights. Base-color images are sampled as sRGB; packed
-  material data is sampled linearly. Environment reflections, normal maps,
-  shadows, and alpha blending remain unsupported.
+  material data is sampled linearly. One directional light can cast shadows
+  using a fitted depth map and PCF. Cascades, environment reflections, normal
+  maps, and alpha blending remain unsupported.
 - **CLI and tests:** headless build and test commands, asset import and scene
   inspection tools, plus opt-in, bounded GPU integration tests.
 - **Renderer benchmark:** opt-in bounded runs report warm-up-excluded draw and
-  instance counts, CPU preparation/submission time, and scene upload payloads.
+  instance counts, shadow draw counts, CPU preparation/submission time, and
+  scene upload payloads.
 
 The initial lighting path supports direct directional-light specular and
 diffuse response; environment-map reflections, normal maps, alpha blending,
-animation, skinning, shadows, and editor features remain unsupported. See the
-[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining work.
+animation, skinning, cascaded shadows, and editor features remain unsupported.
+See the [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining
+work.
 
 ## Build and test
 
@@ -111,7 +114,7 @@ GLFW events are translated into the engine input API before the controls read
 input state.
 
 Build and run the `TestApp` target to inspect Sponza from its main corridor with
-a free-look camera and directional lights:
+a free-look camera, directional lights, and shadows:
 
 ```powershell
 C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
@@ -165,7 +168,8 @@ Detailed decisions, scope, and verification notes:
 Recent Windows x64 verification includes Debug and Release headless builds,
 the complete Debug CTest suite, and bounded D3D12/Vulkan render, benchmark,
 sandbox, and TestApp integrations using Sponza. The tests verify startup,
-Sponza material batching, resize, and clean shutdown; they do not yet check
-rendered pixels or performance baselines. The opt-in benchmark reports
-measurements but no representative performance baseline has been collected.
+Sponza material batching, shadow pass submission, resize, and clean shutdown;
+they do not yet check rendered pixels or performance baselines. The opt-in
+benchmark reports measurements but no representative performance baseline
+has been collected.
 Manual interactive input checks also remain to be done.

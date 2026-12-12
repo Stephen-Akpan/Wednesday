@@ -66,6 +66,7 @@ namespace Wesd::rendering
         std::size_t frames_measured = 0;
         std::size_t batch_count = 0;
         std::size_t indexed_draws = 0;
+        std::size_t shadow_indexed_draws = 0;
         std::size_t instances_submitted = 0;
         std::uint64_t scene_preparation_microseconds = 0;
         std::uint64_t cpu_submission_microseconds = 0;
@@ -79,6 +80,7 @@ namespace Wesd::rendering
         RendererStatus status = RendererStatus::Failed;
         std::size_t frames_rendered = 0;
         std::size_t indexed_draws = 0;
+        std::size_t shadow_indexed_draws = 0;
         std::size_t instances_submitted = 0;
         bool resize_observed = false;
         std::string diagnostic;

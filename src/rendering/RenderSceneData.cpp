@@ -75,7 +75,8 @@ namespace Wesd::rendering
     {
     RenderScenePreparation prepare_static_scene_impl(
         const assets::CpuStaticScene& p_scene, float p_aspect_ratio,
-        const RenderView& p_view, const Camera* p_camera)
+        const RenderView& p_view, const Camera* p_camera,
+        std::optional<math::Vector3> p_shadow_direction)
     {
         RenderScenePreparation result;
         if (!std::isfinite(p_aspect_ratio) || p_aspect_ratio <= 0.0f)
@@ -87,6 +88,25 @@ namespace Wesd::rendering
         {
             result.diagnostic = "Camera perspective parameters are invalid.";
             return result;
+        }
+        math::Vector3 shadow_backward;
+        math::Vector3 shadow_right;
+        math::Vector3 shadow_up;
+        if (p_shadow_direction)
+        {
+            if (!p_shadow_direction->is_finite() ||
+                p_shadow_direction->length_squared() <= math::epsilon * math::epsilon)
+            {
+                result.diagnostic =
+                    "Directional shadow light direction must be finite and non-zero.";
+                return result;
+            }
+            shadow_backward = -p_shadow_direction->normalized();
+            math::Vector3 reference_up{0.0f, 1.0f, 0.0f};
+            if (std::abs(shadow_backward.dot(reference_up)) > 0.99f)
+                reference_up = {0.0f, 0.0f, 1.0f};
+            shadow_right = reference_up.cross(shadow_backward).normalized();
+            shadow_up = shadow_backward.cross(shadow_right).normalized();
         }
         constexpr float max_pitch = 1.5533430343f;
         if (p_camera == nullptr &&
@@ -272,6 +292,12 @@ namespace Wesd::rendering
         float max_y = std::numeric_limits<float>::lowest();
         float min_z = std::numeric_limits<float>::max();
         float max_z = std::numeric_limits<float>::lowest();
+        float shadow_min_x = std::numeric_limits<float>::max();
+        float shadow_max_x = std::numeric_limits<float>::lowest();
+        float shadow_min_y = std::numeric_limits<float>::max();
+        float shadow_max_y = std::numeric_limits<float>::lowest();
+        float shadow_min_z = std::numeric_limits<float>::max();
+        float shadow_max_z = std::numeric_limits<float>::lowest();
         bool has_geometry = false;
         for (std::size_t mesh_index = 0; mesh_index < p_scene.meshes.size(); ++mesh_index)
         {
@@ -397,6 +423,26 @@ namespace Wesd::rendering
                         min_z = std::min(min_z, camera_z);
                         max_z = std::max(max_z, camera_z);
                     }
+                    if (p_shadow_direction)
+                    {
+                        const float light_x = world_position.dot(shadow_right);
+                        const float light_y = world_position.dot(shadow_up);
+                        const float light_z = world_position.dot(shadow_backward);
+                        if (!std::isfinite(light_x) || !std::isfinite(light_y) ||
+                            !std::isfinite(light_z))
+                        {
+                            result.diagnostic =
+                                "Directional shadow projection overflowed for a transformed "
+                                "vertex.";
+                            return result;
+                        }
+                        shadow_min_x = std::min(shadow_min_x, light_x);
+                        shadow_max_x = std::max(shadow_max_x, light_x);
+                        shadow_min_y = std::min(shadow_min_y, light_y);
+                        shadow_max_y = std::max(shadow_max_y, light_y);
+                        shadow_min_z = std::min(shadow_min_z, light_z);
+                        shadow_max_z = std::max(shadow_max_z, light_z);
+                    }
                 }
             }
             has_geometry = true;
@@ -413,6 +459,11 @@ namespace Wesd::rendering
         float center_z = 0.0f;
         float half_height = 0.0f;
         float half_depth = 0.0f;
+        float shadow_center_x = 0.0f;
+        float shadow_center_y = 0.0f;
+        float shadow_center_z = 0.0f;
+        float shadow_half_height = 0.0f;
+        float shadow_half_depth = 0.0f;
         if (p_camera == nullptr)
         {
             center_x = min_x * 0.5f + max_x * 0.5f;
@@ -429,6 +480,27 @@ namespace Wesd::rendering
                 !std::isfinite(half_depth))
             {
                 result.diagnostic = "Scene camera bounds exceed the finite projection range.";
+                return result;
+            }
+        }
+        if (p_shadow_direction)
+        {
+            shadow_center_x = shadow_min_x * 0.5f + shadow_max_x * 0.5f;
+            shadow_center_y = shadow_min_y * 0.5f + shadow_max_y * 0.5f;
+            shadow_center_z = shadow_min_z * 0.5f + shadow_max_z * 0.5f;
+            shadow_half_height =
+                std::max(std::max(shadow_max_y * 0.5f - shadow_min_y * 0.5f,
+                                  shadow_max_x * 0.5f - shadow_min_x * 0.5f),
+                         math::epsilon) *
+                1.1f;
+            shadow_half_depth =
+                std::max(shadow_max_z * 0.5f - shadow_min_z * 0.5f, math::epsilon) * 1.1f;
+            if (!std::isfinite(shadow_center_x) || !std::isfinite(shadow_center_y) ||
+                !std::isfinite(shadow_center_z) || !std::isfinite(shadow_half_height) ||
+                !std::isfinite(shadow_half_depth))
+            {
+                result.diagnostic =
+                    "Directional shadow bounds exceed the finite projection range.";
                 return result;
             }
         }
@@ -458,6 +530,17 @@ namespace Wesd::rendering
                 (camera_x - center_x) / (half_height * p_aspect_ratio),
                 (camera_y - center_y) / half_height,
                 0.5f - (camera_z - center_z) / (2.0f * half_depth),
+                1.0f};
+        };
+        const auto project_shadow_world = [&](const math::Vector3& p_position)
+        {
+            const float light_x = p_position.dot(shadow_right);
+            const float light_y = p_position.dot(shadow_up);
+            const float light_z = p_position.dot(shadow_backward);
+            return std::array<float, 4>{
+                (light_x - shadow_center_x) / shadow_half_height,
+                (light_y - shadow_center_y) / shadow_half_height,
+                0.5f - (light_z - shadow_center_z) / (2.0f * shadow_half_depth),
                 1.0f};
         };
 
@@ -570,6 +653,29 @@ namespace Wesd::rendering
                 instance.clip_transform_y[3] = clip_origin[1];
                 instance.clip_transform_z[3] = clip_origin[2];
                 instance.clip_transform_w[3] = clip_origin[3];
+                if (p_shadow_direction)
+                {
+                    const auto shadow_origin =
+                        project_shadow_world(transform.xform({0.0f, 0.0f, 0.0f}));
+                    const auto shadow_x =
+                        project_shadow_world(transform.xform({1.0f, 0.0f, 0.0f}));
+                    const auto shadow_y =
+                        project_shadow_world(transform.xform({0.0f, 1.0f, 0.0f}));
+                    const auto shadow_z =
+                        project_shadow_world(transform.xform({0.0f, 0.0f, 1.0f}));
+                    instance.shadow_transform_x = {
+                        shadow_x[0] - shadow_origin[0], shadow_y[0] - shadow_origin[0],
+                        shadow_z[0] - shadow_origin[0], shadow_origin[0]};
+                    instance.shadow_transform_y = {
+                        shadow_x[1] - shadow_origin[1], shadow_y[1] - shadow_origin[1],
+                        shadow_z[1] - shadow_origin[1], shadow_origin[1]};
+                    instance.shadow_transform_z = {
+                        shadow_x[2] - shadow_origin[2], shadow_y[2] - shadow_origin[2],
+                        shadow_z[2] - shadow_origin[2], shadow_origin[2]};
+                    instance.shadow_transform_w = {
+                        shadow_x[3] - shadow_origin[3], shadow_y[3] - shadow_origin[3],
+                        shadow_z[3] - shadow_origin[3], shadow_origin[3]};
+                }
                 math::Basis normal_basis;
                 try
                 {
@@ -604,15 +710,19 @@ namespace Wesd::rendering
     } // namespace
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
-                                                float p_aspect_ratio, const RenderView& p_view)
+                                                float p_aspect_ratio, const RenderView& p_view,
+                                                std::optional<math::Vector3> p_shadow_direction)
     {
-        return prepare_static_scene_impl(p_scene, p_aspect_ratio, p_view, nullptr);
+        return prepare_static_scene_impl(p_scene, p_aspect_ratio, p_view, nullptr,
+                                         p_shadow_direction);
     }
 
     RenderScenePreparation prepare_static_scene(const assets::CpuStaticScene& p_scene,
-                                                float p_aspect_ratio, const Camera& p_camera)
+                                                float p_aspect_ratio, const Camera& p_camera,
+                                                std::optional<math::Vector3> p_shadow_direction)
     {
-        return prepare_static_scene_impl(p_scene, p_aspect_ratio, {}, &p_camera);
+        return prepare_static_scene_impl(p_scene, p_aspect_ratio, {}, &p_camera,
+                                         p_shadow_direction);
     }
 
     RenderSceneValidation validate_render_scene_data(const RenderSceneData& p_data)
@@ -672,6 +782,18 @@ namespace Wesd::rendering
                              [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.clip_transform_w.begin(), instance.clip_transform_w.end(),
                              [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.shadow_transform_x.begin(),
+                             instance.shadow_transform_x.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.shadow_transform_y.begin(),
+                             instance.shadow_transform_y.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.shadow_transform_z.begin(),
+                             instance.shadow_transform_z.end(),
+                             [](float value) { return std::isfinite(value); }) ||
+                !std::all_of(instance.shadow_transform_w.begin(),
+                             instance.shadow_transform_w.end(),
+                             [](float value) { return std::isfinite(value); }) ||
                 !std::all_of(instance.normal_transform_x.begin(),
                              instance.normal_transform_x.end(),
                              [](float value) { return std::isfinite(value); }) ||
@@ -728,6 +850,7 @@ namespace Wesd::rendering
             result.diagnostic = "Scene exceeds the supported directional light limit.";
             return result;
         }
+        std::size_t shadow_caster_count = 0;
         for (const DirectionalLight& light : p_lights)
         {
             if (!light.direction.is_finite() ||
@@ -739,6 +862,13 @@ namespace Wesd::rendering
                 result.diagnostic =
                     "Directional lights require a finite non-zero direction, non-negative "
                     "finite color, and non-negative finite intensity.";
+                return result;
+            }
+            if (light.casts_shadows &&
+                ++shadow_caster_count > max_shadow_casting_directional_lights)
+            {
+                result.diagnostic =
+                    "Only one directional light may cast shadows in this renderer.";
                 return result;
             }
         }
