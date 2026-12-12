@@ -784,6 +784,8 @@ void main(in PSInput Input)
                 {11, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {12, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {13, 1, 4, Diligent::VT_FLOAT32, Diligent::False}};
+            shadow_layout[0].Stride = static_cast<Diligent::Uint32>(sizeof(RenderVertex));
+            shadow_layout[1].Stride = static_cast<Diligent::Uint32>(sizeof(RenderVertex));
             shadow_layout[2].RelativeOffset =
                 static_cast<Diligent::Uint32>(offsetof(RenderInstance, shadow_transform_x));
             shadow_layout[3].RelativeOffset =
@@ -794,6 +796,8 @@ void main(in PSInput Input)
                 static_cast<Diligent::Uint32>(offsetof(RenderInstance, shadow_transform_w));
             for (std::size_t index = 2; index < std::size(shadow_layout); ++index)
             {
+                shadow_layout[index].Stride =
+                    static_cast<Diligent::Uint32>(sizeof(RenderInstance));
                 shadow_layout[index].Frequency =
                     Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
                 shadow_layout[index].InstanceDataStepRate = 1;
