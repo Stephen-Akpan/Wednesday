@@ -102,7 +102,7 @@ Run the interactive sandbox with a glTF or GLB scene:
 
 ```powershell
 C:\wednesday-render-build\Debug\wednesday_renderer_sandbox.exe `
-  .\tests\fixtures\static_triangle.gltf --backend d3d12 --workers auto
+  .\tests\fixtures\sponza.glb --backend d3d12 --workers auto
 ```
 
 Use `--backend vulkan` to select Vulkan, or `--frames 30` for a bounded run.
@@ -117,8 +117,10 @@ included spinning Katana model and directional lights:
 C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
 ```
 
-Use `--backend vulkan` to select Vulkan, or `--frames 30` for a bounded run.
-The Katana rotates around its vertical axis while the arrow keys orbit the view.
+Use `--scene .\tests\fixtures\sponza.glb` to select Sponza, `--backend vulkan`
+to select Vulkan, or `--frames 30` for a bounded run. The selected scene rotates
+around its root while the arrow keys orbit the view. GPU integration tests use
+Sponza; small fixtures remain for headless importer and CPU tests.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and
@@ -128,7 +130,7 @@ Run a repeatable, bounded renderer benchmark against a scene:
 
 ```powershell
 C:\wednesday-render-build\Debug\wednesday.exe render `
-  .\tests\fixtures\static_two_primitives.gltf `
+  .\tests\fixtures\sponza.glb `
   --backend d3d12 --frames 120 --workers 1 `
   --benchmark --warmup-frames 20
 ```
@@ -137,8 +139,8 @@ The frame count includes warm-up frames. Benchmark CPU submission time excludes
 `Present` (and therefore VSync waiting); upload payloads report scene geometry,
 texture, and measured per-frame instance data, not driver staging overhead.
 Record the asset, backend, build configuration, and GPU/driver alongside results
-when comparing runs. The small test fixture validates the output format, not a
-performance baseline.
+when comparing runs. The Sponza benchmark integration is a smoke test, not a
+representative performance baseline.
 
 ## Design and roadmap
 
@@ -160,9 +162,9 @@ Detailed decisions, scope, and verification notes:
   [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md)
 
 Recent Windows x64 verification includes Debug and Release headless builds,
-the complete CTest suite, and bounded D3D12/Vulkan render and sandbox tests.
-The GPU tests verify startup, one draw for compatible primitives, resize, and
-clean shutdown; they do not yet check rendered pixels or performance
-baselines. The opt-in benchmark reports measurements but no representative
-performance baseline has been collected. Manual interactive input checks also
-remain to be done.
+the complete Debug CTest suite, and bounded D3D12/Vulkan render, benchmark,
+sandbox, and TestApp integrations using Sponza. The tests verify startup,
+Sponza material batching, resize, and clean shutdown; they do not yet check
+rendered pixels or performance baselines. The opt-in benchmark reports
+measurements but no representative performance baseline has been collected.
+Manual interactive input checks also remain to be done.

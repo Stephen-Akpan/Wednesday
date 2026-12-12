@@ -89,19 +89,19 @@ No scene or project format changes. Batches are transient prepared render data.
   indices, UVs, material, and instance transforms.
 - Prove incompatible materials or node-instance sequences stay separate, and
   malformed combined ranges still fail validation.
-- Use a two-primitive, same-material glTF fixture in the bounded D3D12/Vulkan
-  render and sandbox tests.
+- Keep the two-primitive fixture for CPU batching tests; use Sponza in bounded
+  D3D12/Vulkan render, benchmark, sandbox, and TestApp integrations.
 
 ### Verification result
 
 - CPU preparation and importer tests confirm two distinct compatible
   primitives become one indexed batch with rebased indices; material or
   instance-sequence mismatches remain separate.
-- The bounded GPU tests use the multi-primitive textured fixture and assert
-  one indexed draw per rendered frame on D3D12 and Vulkan.
-- Headless CTest passes 11/11 and all four D3D12/Vulkan GPU integrations pass
-  in both Debug and Release. The renderer-disabled Debug build also passes
-  headless CTest 11/11.
+- Render, benchmark, and sandbox integrations use Sponza and assert 25 material
+  batches per frame (125 draws across five frames); TestApp integrations verify
+  the Sponza update loop renders five frames on both backends.
+- Debug and Release CTest pass 19/19, including all eight D3D12/Vulkan GPU
+  integrations.
 
 ## Phase 4 graphics integration and resize probe
 

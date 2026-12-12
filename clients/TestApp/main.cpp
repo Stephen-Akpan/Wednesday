@@ -30,18 +30,23 @@ namespace
     {
         Wesd::rendering::InteractiveSceneOptions renderer;
         std::optional<std::size_t> frame_limit;
+        std::filesystem::path scene_path;
     };
 
-    std::optional<Wesd::assets::AssetError> import_katana(
-        Wesd::EngineContext& p_engine, Wesd::assets::CpuStaticScene& r_scene);
+    std::optional<Wesd::assets::AssetError> import_scene(
+        Wesd::EngineContext& p_engine,
+        const std::filesystem::path& p_scene_path,
+        Wesd::assets::CpuStaticScene& r_scene);
 
     class TestProject final : public Wesd::Project
     {
     public:
         TestProject(Wesd::EngineContext& p_engine, Wesd::ProjectConfig p_config,
+                    std::filesystem::path p_scene_path,
                     std::optional<std::size_t> p_frame_limit)
             : Wesd::Project(std::move(p_config)),
               m_engine(p_engine),
+              m_scene_path(std::move(p_scene_path)),
               m_frame_limit(p_frame_limit)
         {
         }
@@ -50,26 +55,28 @@ namespace
         {
             Wesd::Project::initialise();
             const std::optional<Wesd::assets::AssetError> import_error =
-                import_katana(m_engine, m_scene);
+                import_scene(m_engine, m_scene_path, m_scene);
             if (import_error)
             {
                 throw std::runtime_error(
-                    "Katana import failed [" +
+                    "Scene import failed [" +
                     std::to_string(static_cast<int>(import_error->code)) +
                     "] " + import_error->source_path.string() + " (" + import_error->stage +
                     "): " + import_error->message);
             }
 
-            const auto root = std::find_if(
+            const auto named_root = std::find_if(
                 m_scene.nodes.begin(), m_scene.nodes.end(),
                 [](const Wesd::assets::CpuSceneNode& p_node)
                 { return p_node.name == "RootNode"; });
-            if (root == m_scene.nodes.end())
-                throw std::runtime_error("Katana scene does not contain a RootNode.");
-
-            m_root_index =
-                static_cast<std::size_t>(std::distance(m_scene.nodes.begin(), root));
-            m_initial_transform = root->local_transform;
+            if (named_root != m_scene.nodes.end())
+                m_root_index = static_cast<std::size_t>(
+                    std::distance(m_scene.nodes.begin(), named_root));
+            else if (!m_scene.root_nodes.empty())
+                m_root_index = m_scene.root_nodes.front();
+            else
+                throw std::runtime_error("Imported scene does not contain a root node.");
+            m_initial_transform = m_scene.nodes[m_root_index].local_transform;
         }
 
         bool process(float p_delta) override
@@ -99,6 +106,7 @@ namespace
 
     private:
         Wesd::EngineContext& m_engine;
+        std::filesystem::path m_scene_path;
         std::optional<std::size_t> m_frame_limit;
         Wesd::assets::CpuStaticScene m_scene;
         std::size_t m_root_index = 0;
@@ -111,6 +119,7 @@ namespace
     {
         bool backend_seen = false;
         bool frames_seen = false;
+        bool scene_seen = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
@@ -142,6 +151,16 @@ namespace
                 r_options.frame_limit = frame_limit;
                 frames_seen = true;
             }
+            else if (argument == "--scene" && !scene_seen && index + 1 < argc)
+            {
+                r_options.scene_path = argv[++index];
+                if (r_options.scene_path.empty())
+                {
+                    std::cerr << "Scene path must not be empty.\n";
+                    return false;
+                }
+                scene_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid or repeated TestApp option.\n";
@@ -151,14 +170,14 @@ namespace
         return true;
     }
 
-    std::optional<Wesd::assets::AssetError> import_katana(
-        Wesd::EngineContext& p_engine, Wesd::assets::CpuStaticScene& r_scene)
+    std::optional<Wesd::assets::AssetError> import_scene(
+        Wesd::EngineContext& p_engine,
+        const std::filesystem::path& p_scene_path,
+        Wesd::assets::CpuStaticScene& r_scene)
     {
         auto importer = std::make_shared<Wesd::assets::GltfStaticSceneImporter>();
         Wesd::assets::AssetPipeline pipeline(p_engine.workers(), importer, 1);
-        const std::filesystem::path katana_path =
-            std::filesystem::path(WEDNESDAY_SOURCE_DIR) / "tests" / "fixtures" / "katana.glb";
-        auto handle = pipeline.request_static_scene(katana_path);
+        auto handle = pipeline.request_static_scene(p_scene_path);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
 
         for (;;)
@@ -172,7 +191,7 @@ namespace
                 {
                     pipeline.shutdown();
                     return Wesd::assets::AssetError{
-                        Wesd::assets::AssetErrorCode::InvalidAsset, katana_path, "publication",
+                        Wesd::assets::AssetErrorCode::InvalidAsset, p_scene_path, "publication",
                         "asset pipeline reported Ready without publishing a scene"};
                 }
                 r_scene = *scene;
@@ -191,7 +210,7 @@ namespace
                 handle.cancel();
                 pipeline.shutdown();
                 return Wesd::assets::AssetError{
-                    Wesd::assets::AssetErrorCode::ImportFailed, katana_path, "worker",
+                    Wesd::assets::AssetErrorCode::ImportFailed, p_scene_path, "worker",
                     "timed out waiting for asset workers"};
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -200,8 +219,8 @@ namespace
 
     void print_usage()
     {
-        std::cerr << "Usage: TestApp [--backend d3d12|vulkan] [--frames N]\n"
-                  << "The katana spins under directional lights. Arrow keys orbit, -/= zoom, "
+        std::cerr << "Usage: TestApp [--scene path] [--backend d3d12|vulkan] [--frames N]\n"
+                  << "The scene rotates under directional lights. Arrow keys orbit, -/= zoom, "
                      "Escape closes.\n";
     }
 } // namespace
@@ -224,8 +243,13 @@ int main(int argc, char** argv)
     try
     {
         Wesd::EngineContext engine({1, 8}, std::cerr);
+        const std::filesystem::path scene_path = options.scene_path.empty()
+            ? std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                  "tests" / "fixtures" / "katana.glb"
+            : options.scene_path;
         TestProject project(engine, { "TestApp", options.renderer.width,
-                                      options.renderer.height }, options.frame_limit);
+                                      options.renderer.height }, scene_path,
+                           options.frame_limit);
         project.initialise();
         options.renderer.directional_lights = {
             {{-0.45f, -1.0f, -0.3f}, {1.0f, 0.86f, 0.68f}, 2.0f},

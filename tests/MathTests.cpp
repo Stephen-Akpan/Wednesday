@@ -83,6 +83,14 @@ namespace Wesd::tests
             }
             require(rejected, "singular basis inverse was not rejected");
         }
+
+        void small_uniform_scales_remain_invertible(const TestOptions&)
+        {
+            const Basis basis = Basis::from_scale({ 0.008f, 0.008f, 0.008f });
+            const Vector3 point(1.0f, -2.0f, 3.0f);
+            require(basis.inverse().xform(basis.xform(point)).is_equal_approx(point),
+                "small uniform scale was incorrectly treated as singular");
+        }
     }
 
     void register_math_tests(std::vector<TestCase>& r_tests)
@@ -92,5 +100,7 @@ namespace Wesd::tests
         r_tests.push_back({ "math", "vector3", vector3_operations_match_expected_results });
         r_tests.push_back({ "math", "quaternion-transform", quaternion_and_transform_operations_round_trip });
         r_tests.push_back({ "math", "singular-transform", singular_transforms_fail_explicitly });
+        r_tests.push_back({ "math", "small-uniform-scale",
+            small_uniform_scales_remain_invertible });
     }
 }

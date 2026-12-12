@@ -221,6 +221,14 @@ if(BUILD_TESTING)
     set_tests_properties(wednesday-invalid-worker-count PROPERTIES WILL_FAIL TRUE)
 
     if(WEDNESDAY_ENABLE_GRAPHICS_TESTS)
+        set(
+            WEDNESDAY_RENDER_TEST_SCENE
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sponza.glb")
+        if(NOT EXISTS "${WEDNESDAY_RENDER_TEST_SCENE}")
+            message(FATAL_ERROR
+                "The Sponza render-test scene is missing: ${WEDNESDAY_RENDER_TEST_SCENE}")
+        endif()
+
         set(wednesday_graphics_backends vulkan)
         if(WIN32)
             list(PREPEND wednesday_graphics_backends d3d12)
@@ -229,9 +237,9 @@ if(BUILD_TESTING)
             add_test(
                 NAME wednesday-render-${backend}-integration
                 COMMAND wednesday render
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    "${WEDNESDAY_RENDER_TEST_SCENE}"
                     --backend ${backend}
-                    --frames 30
+                    --frames 5
                     --workers 1
                     --resize-after 2
                     --resize-to 900x600)
@@ -239,49 +247,50 @@ if(BUILD_TESTING)
                 wednesday-render-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;${backend}"
-                    PASS_REGULAR_EXPRESSION "Indexed draws: 30"
+                    PASS_REGULAR_EXPRESSION "Indexed draws: 125"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
                 NAME wednesday-benchmark-${backend}-integration
                 COMMAND wednesday render
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    "${WEDNESDAY_RENDER_TEST_SCENE}"
                     --backend ${backend}
-                    --frames 40
+                    --frames 20
                     --workers 1
                     --benchmark
-                    --warmup-frames 10)
+                    --warmup-frames 5)
             set_tests_properties(
                 wednesday-benchmark-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;benchmark;${backend}"
-                    PASS_REGULAR_EXPRESSION "Benchmark indexed draws: 30"
+                    PASS_REGULAR_EXPRESSION "Benchmark indexed draws: 375"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
                 NAME wednesday-sandbox-${backend}-integration
                 COMMAND wednesday_renderer_sandbox
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/static_two_primitives.gltf"
+                    "${WEDNESDAY_RENDER_TEST_SCENE}"
                     --backend ${backend}
                     --workers 1
-                    --frames 30)
+                    --frames 5)
             set_tests_properties(
                 wednesday-sandbox-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Indexed draws: 30"
+                    PASS_REGULAR_EXPRESSION "Indexed draws: 125"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(
                 NAME wednesday-test-app-${backend}-integration
                 COMMAND TestApp
+                    --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
                     --backend ${backend}
-                    --frames 30)
+                    --frames 5)
             set_tests_properties(
                 wednesday-test-app-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Frames rendered: 30"
+                    PASS_REGULAR_EXPRESSION "Frames rendered: 5"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()

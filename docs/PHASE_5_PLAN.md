@@ -3,12 +3,10 @@
 ## Status
 
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
-and Release. Headless CTest passes 11/11, and all four bounded graphics tests
-pass in each configuration on D3D12 and Vulkan. Those GPU tests exercise
-embedded-texture scene loading, indexed instancing, compatible primitive
-batching, resize, and sandbox startup/shutdown. The renderer also passes a
-renderer-disabled Debug build and headless suite. Pixel-level material output
-and manual interactive controls remain unverified.
+and Release. Headless tests retain the small fixtures, while the bounded
+renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
+and Vulkan. Debug and Release CTest each pass 19/19. Pixel-level material
+output and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -151,10 +149,9 @@ Document unsupported inputs and color-space conversion.
 sampled; metallic/roughness factors and packed linear G/B textures are imported
 and shaded with direct directional-light Cook-Torrance/GGX BRDF; glTF min/mag
 filtering and U/V wrap modes are retained; opaque and alpha-mask rendering are
-implemented. TestApp exercises the supplied Katana asset on D3D12 and Vulkan.
-Environment-map reflections, normal maps, alpha blend, and pixel-level output
-verification remain outstanding. Sponza GPU-test migration is pending its
-download.
+implemented. Sponza is now used by the renderer, benchmark, sandbox, and TestApp
+GPU integrations on D3D12 and Vulkan. Environment-map reflections, normal maps,
+alpha blend, and pixel-level output verification remain outstanding.
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain
@@ -172,19 +169,17 @@ asset.
 **Current status:** repeated references to the same imported primitive are
 combined into one indexed instanced draw with per-instance transforms.
 Distinct primitives now share one indexed draw when their material and
-ordered scene-node instance sequence match. A two-primitive textured glTF
-fixture verifies the reduction to one draw per frame on both backends.
-An opt-in `wednesday render --benchmark` mode now reports warm-up-excluded
+ordered scene-node instance sequence match. Sponza GPU integrations exercise
+its 25 compatible material batches per frame (125 indexed draws over five
+frames); small fixtures remain for headless importer and CPU tests. An opt-in
+`wednesday render --benchmark` mode now reports warm-up-excluded
 draw/instance counts and CPU submission timing, plus geometry, texture, and
 instance upload payload sizes. Backend-labelled GPU tests validate the reported
 draw totals. Broader cross-node batching, representative baseline measurements,
 and pixel-level visual equivalence checks remain open.
 
-Headless CTest passes 11/11 in Debug and Release, and all four bounded
-D3D12/Vulkan render and sandbox integrations pass in both configurations;
-separate benchmark integrations validate the new metrics.
-The GPU render tests require exactly one indexed draw per frame for the
-two-primitive fixture.
+Headless CTest continues to use small fixtures. Bounded render, benchmark,
+sandbox, and TestApp GPU integrations use Sponza on both D3D12 and Vulkan.
 
 **Exit gate:** representative repeated and compatible primitive workloads
 reduce draw submissions without changing output, backed by measurements on

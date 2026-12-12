@@ -2,6 +2,8 @@
 
 #include "wednesday/math/Quaternion.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace Wesd::math
@@ -68,18 +70,34 @@ namespace Wesd::math
 
         Basis inverse() const
         {
-            const Real det = determinant();
+            const Real scale = std::max({
+                std::abs(x_axis.x), std::abs(x_axis.y), std::abs(x_axis.z),
+                std::abs(y_axis.x), std::abs(y_axis.y), std::abs(y_axis.z),
+                std::abs(z_axis.x), std::abs(z_axis.y), std::abs(z_axis.z)
+            });
+            if (!Wesd::math::is_finite(scale) || scale == 0.0f)
+                throw std::domain_error("cannot invert a singular or non-finite basis");
+
+            const Basis normalized_basis(
+                x_axis / scale, y_axis / scale, z_axis / scale);
+            const Real det = normalized_basis.determinant();
             if (!Wesd::math::is_finite(det) || std::abs(det) <= epsilon)
                 throw std::domain_error("cannot invert a singular or non-finite basis");
 
-            const Vector3 row0 = y_axis.cross(z_axis) / det;
-            const Vector3 row1 = z_axis.cross(x_axis) / det;
-            const Vector3 row2 = x_axis.cross(y_axis) / det;
-            return {
+            const Vector3 row0 = normalized_basis.y_axis.cross(
+                normalized_basis.z_axis) / det / scale;
+            const Vector3 row1 = normalized_basis.z_axis.cross(
+                normalized_basis.x_axis) / det / scale;
+            const Vector3 row2 = normalized_basis.x_axis.cross(
+                normalized_basis.y_axis) / det / scale;
+            const Basis inverse_basis{
                 { row0.x, row1.x, row2.x },
                 { row0.y, row1.y, row2.y },
                 { row0.z, row1.z, row2.z }
             };
+            if (!inverse_basis.is_finite())
+                throw std::domain_error("cannot invert a singular or non-finite basis");
+            return inverse_basis;
         }
 
         constexpr Basis operator*(const Basis& p_other) const noexcept
