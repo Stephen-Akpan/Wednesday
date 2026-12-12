@@ -76,7 +76,9 @@ if(WEDNESDAY_BUILD_RENDERER)
     add_library(wednesday_renderer src/rendering/Renderer.cpp)
     target_include_directories(wednesday_renderer
         PUBLIC include
-        PRIVATE "${WEDNESDAY_DILIGENT_VENDOR}/DiligentCore")
+        PRIVATE
+            "${WEDNESDAY_DILIGENT_VENDOR}/DiligentCore"
+            "${WEDNESDAY_STB_INCLUDE}")
     target_compile_features(wednesday_renderer PUBLIC cxx_std_20)
     target_compile_definitions(wednesday_renderer PRIVATE ENGINE_DLL=0)
     target_link_libraries(wednesday_renderer PRIVATE glfw)
@@ -226,6 +228,9 @@ if(BUILD_TESTING)
         set(
             WEDNESDAY_RENDER_TEST_SCENE
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/sponza.glb")
+        set(
+            WEDNESDAY_RENDER_TEST_ENVIRONMENT
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/studio_small_09_2k.hdr")
         if(NOT EXISTS "${WEDNESDAY_RENDER_TEST_SCENE}")
             message(FATAL_ERROR
                 "The Sponza render-test scene is missing: ${WEDNESDAY_RENDER_TEST_SCENE}")
@@ -311,6 +316,22 @@ if(BUILD_TESTING)
                     PASS_REGULAR_EXPRESSION "Shadow output checks passed"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
+            if(EXISTS "${WEDNESDAY_RENDER_TEST_ENVIRONMENT}")
+                add_test(
+                    NAME wednesday-test-app-environment-${backend}-integration
+                    COMMAND TestApp
+                        --shadow-test
+                        --environment-map "${WEDNESDAY_RENDER_TEST_ENVIRONMENT}"
+                        --backend ${backend}
+                        --frames 5)
+                set_tests_properties(
+                    wednesday-test-app-environment-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;client;environment;${backend}"
+                        PASS_REGULAR_EXPRESSION "Environment map loaded"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+            endif()
         endforeach()
     endif()
 endif()

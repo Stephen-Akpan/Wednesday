@@ -5,9 +5,13 @@
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
-and Vulkan. Debug and Release CTest each pass 21/21. The cube-over-floor
-shadow fixture has pixel-level GPU output checks on both backends. Pixel-level
-Sponza material output and manual interactive controls remain unverified.
+and Vulkan. Debug and Release CTest each pass 23/23. The cube-over-floor
+shadow fixture has pixel-level GPU output checks on both backends. Optional
+Radiance HDR equirectangular environment maps now contribute roughness-mip
+reflections and coarse diffuse ambient lighting; D3D12 and Vulkan TestApp
+integrations exercise the metallic shadow fixture. The current reflection
+prefilter is an approximation, not complete specular IBL. Pixel-level Sponza
+material output and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -154,8 +158,10 @@ sampled; metallic/roughness factors and packed linear G/B textures are imported
 and shaded with direct directional-light Cook-Torrance/GGX BRDF; glTF min/mag
 filtering and U/V wrap modes are retained; opaque and alpha-mask rendering are
 implemented. Sponza is now used by the renderer, benchmark, sandbox, and TestApp
-GPU integrations on D3D12 and Vulkan. Environment-map reflections, normal maps,
-alpha blend, and pixel-level output verification remain outstanding.
+GPU integrations on D3D12 and Vulkan. Normal maps, alpha blend, and pixel-level
+Sponza material verification remain outstanding. The initial environment-map
+reflection path and supported Radiance HDR workflow are described in
+[`ENVIRONMENT_MAP_DESIGN.md`](ENVIRONMENT_MAP_DESIGN.md).
 
 **Exit gate:** at least one real textured glTF fixture renders with expected
 material distinctions on both backends; importer/material diagnostics remain

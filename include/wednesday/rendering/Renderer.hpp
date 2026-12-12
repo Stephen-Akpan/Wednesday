@@ -49,6 +49,7 @@ namespace Wesd::rendering
         std::optional<std::size_t> benchmark_warmup_frames;
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
         std::optional<std::filesystem::path> shadow_capture_directory;
+        std::optional<std::filesystem::path> environment_map_path;
     };
 
     struct InteractiveSceneOptions
@@ -62,6 +63,7 @@ namespace Wesd::rendering
         bool free_look_camera = false;
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
         std::optional<std::filesystem::path> shadow_capture_directory;
+        std::optional<std::filesystem::path> environment_map_path;
     };
 
     struct RendererBenchmark

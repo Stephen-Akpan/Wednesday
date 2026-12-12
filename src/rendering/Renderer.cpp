@@ -15,6 +15,7 @@
 
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
+#include <stb_image.h>
 
 #include "Common/interface/RefCntAutoPtr.hpp"
 #include "Graphics/GraphicsEngine/interface/Buffer.h"
@@ -53,6 +54,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Wesd::rendering
 {
@@ -508,6 +510,8 @@ Texture2D BaseColorTexture;
 SamplerState BaseColorSampler;
 Texture2D MetallicRoughnessTexture;
 SamplerState MetallicRoughnessSampler;
+Texture2D<float4> EnvironmentMap;
+SamplerState EnvironmentSampler;
 
 cbuffer MaterialConstants
 {
@@ -531,8 +535,19 @@ cbuffer LightingConstants
     uint ShadowEnabled;
     float ShadowTexelSize;
     float ShadowDepthBias;
+    float EnvironmentMaxMip;
+    uint EnvironmentEnabled;
+    float2 LightingPadding;
     DirectionalLight DirectionalLights[4];
 };
+
+float2 EnvironmentUv(float3 Direction)
+{
+    const float Pi = 3.14159265359;
+    Direction = normalize(Direction);
+    return float2(atan2(Direction.z, Direction.x) / (2.0 * Pi) + 0.5,
+                  0.5 - asin(clamp(Direction.y, -1.0, 1.0)) / Pi);
+}
 
 void SampleShadow(float4 LightPosition, out float Visibility)
 {
@@ -611,7 +626,23 @@ void main(in PSInput Input, out PSOutput Output)
     }
 
     float3 Ambient = BaseColor.rgb * (1.0 - Metallic) * 0.025;
-    float3 LinearColor = max(DirectLighting + Ambient, 0.0.xxx);
+    float3 EnvironmentSpecular = 0.0.xxx;
+    if (EnvironmentEnabled != 0)
+    {
+        float3 DiffuseEnvironment =
+            EnvironmentMap.SampleLevel(EnvironmentSampler, EnvironmentUv(Normal),
+                                       EnvironmentMaxMip).rgb;
+        Ambient = DiffuseEnvironment * BaseColor.rgb * (1.0 - Metallic);
+        float3 Reflection = reflect(-View, Normal);
+        float3 SpecularEnvironment =
+            EnvironmentMap.SampleLevel(EnvironmentSampler, EnvironmentUv(Reflection),
+                                       Roughness * EnvironmentMaxMip).rgb;
+        float NdotV = max(saturate(dot(Normal, View)), 0.001);
+        float3 EnvironmentFresnel =
+            F0 + (1.0 - F0) * pow(1.0 - NdotV, 5.0);
+        EnvironmentSpecular = SpecularEnvironment * EnvironmentFresnel;
+    }
+    float3 LinearColor = max(DirectLighting + Ambient + EnvironmentSpecular, 0.0.xxx);
     float3 ToneMapped = LinearColor / (LinearColor + 1.0.xxx);
     Output.Color = float4(pow(ToneMapped, 1.0 / 2.2), BaseColor.a);
 }
@@ -880,9 +911,12 @@ void main(in PSInput Input)
             std::uint32_t shadow_enabled = 0;
             float shadow_texel_size = 1.0f;
             float shadow_depth_bias = shadow_receiver_bias;
+            float environment_max_mip = 0.0f;
+            std::uint32_t environment_enabled = 0;
+            std::array<float, 2> lighting_padding{};
             std::array<GpuDirectionalLight, max_directional_lights> directional_lights{};
         };
-        static_assert(sizeof(LightingConstants) == 160);
+            static_assert(sizeof(LightingConstants) == 176);
 
         struct MaterialGpuResources
         {
@@ -900,6 +934,11 @@ void main(in PSInput Input)
             Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_srv;
             Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_dsv;
             Diligent::RefCntAutoPtr<Diligent::ISampler> shadow_sampler;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> environment_map;
+            Diligent::RefCntAutoPtr<Diligent::ITextureView> environment_map_srv;
+            Diligent::RefCntAutoPtr<Diligent::ISampler> environment_sampler;
+            float environment_max_mip = 0.0f;
+            bool environment_enabled = false;
             std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> base_color_images;
             std::vector<Diligent::RefCntAutoPtr<Diligent::ITexture>> data_images;
             Diligent::RefCntAutoPtr<Diligent::IBuffer> lighting_constants;
@@ -910,6 +949,8 @@ void main(in PSInput Input)
         bool make_lighting_constants(const std::vector<DirectionalLight>& p_lights,
                                      const RenderView& p_view,
                                      const Camera* p_camera,
+                                     bool p_environment_enabled,
+                                     float p_environment_max_mip,
                                      LightingConstants& r_constants,
                                      std::string& r_diagnostic)
         {
@@ -941,6 +982,8 @@ void main(in PSInput Input)
                     ? 1.0f / static_cast<float>(directional_shadow_map_resolution)
                     : 1.0f;
             r_constants.shadow_depth_bias = shadow_receiver_bias;
+            r_constants.environment_enabled = p_environment_enabled ? 1u : 0u;
+            r_constants.environment_max_mip = p_environment_max_mip;
             for (std::size_t index = 0; index < p_lights.size(); ++index)
             {
                 const DirectionalLight& source = p_lights[index];
@@ -1021,6 +1064,186 @@ void main(in PSInput Input)
                 return false;
             }
             r_upload_bytes += pixel_count * 4;
+            return true;
+        }
+
+        struct EnvironmentMapData
+        {
+            std::uint32_t width = 0;
+            std::uint32_t height = 0;
+            std::uint32_t mip_levels = 0;
+            std::vector<float> rgba_pixels;
+        };
+
+        bool load_environment_map(const std::filesystem::path& p_path,
+                                  EnvironmentMapData& r_environment,
+                                  std::string& r_diagnostic)
+        {
+            std::error_code file_error;
+            const std::uintmax_t file_size = std::filesystem::file_size(p_path, file_error);
+            constexpr std::uintmax_t max_file_size = 256ull * 1024 * 1024;
+            if (file_error || file_size == 0 || file_size > max_file_size ||
+                file_size > static_cast<std::uintmax_t>(std::numeric_limits<int>::max()))
+            {
+                r_diagnostic = "Environment map file is missing, empty, or exceeds the supported "
+                               "size: '" +
+                               p_path.string() + "'.";
+                return false;
+            }
+
+            std::vector<stbi_uc> file_data(static_cast<std::size_t>(file_size));
+            std::ifstream input(p_path, std::ios::binary);
+            if (!input ||
+                !input.read(reinterpret_cast<char*>(file_data.data()),
+                            static_cast<std::streamsize>(file_data.size())))
+            {
+                r_diagnostic = "Failed to read environment map '" + p_path.string() + "'.";
+                return false;
+            }
+            if (stbi_is_hdr_from_memory(file_data.data(), static_cast<int>(file_data.size())) == 0)
+            {
+                r_diagnostic = "Environment map must be a Radiance RGBE .hdr image: '" +
+                               p_path.string() + "'.";
+                return false;
+            }
+
+            int width = 0;
+            int height = 0;
+            int source_channels = 0;
+            std::unique_ptr<float, decltype(&stbi_image_free)> decoded{
+                stbi_loadf_from_memory(file_data.data(), static_cast<int>(file_data.size()),
+                                       &width, &height, &source_channels, 4),
+                &stbi_image_free};
+            if (!decoded)
+            {
+                const char* const reason = stbi_failure_reason();
+                r_diagnostic = "Failed to decode environment map '" + p_path.string() + "'";
+                if (reason != nullptr)
+                    r_diagnostic += ": " + std::string(reason);
+                r_diagnostic += ".";
+                return false;
+            }
+
+            constexpr std::uint64_t max_pixel_count = 16ull * 1024 * 1024;
+            if (width <= 0 || height <= 0 || width > 16384 || height > 8192 ||
+                static_cast<std::uint64_t>(width) !=
+                    static_cast<std::uint64_t>(height) * 2 ||
+                static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) >
+                    max_pixel_count)
+            {
+                r_diagnostic =
+                    "Environment map must be a 2:1 equirectangular image no larger than "
+                    "16 megapixels.";
+                return false;
+            }
+
+            const std::size_t float_count =
+                static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+            r_environment.rgba_pixels.assign(decoded.get(), decoded.get() + float_count);
+            if (!std::all_of(r_environment.rgba_pixels.begin(),
+                             r_environment.rgba_pixels.end(),
+                             [](float p_value)
+                             {
+                                 return std::isfinite(p_value) && p_value >= 0.0f;
+                             }))
+            {
+                r_environment = {};
+                r_diagnostic = "Environment map contains non-finite or negative radiance values.";
+                return false;
+            }
+
+            r_environment.width = static_cast<std::uint32_t>(width);
+            r_environment.height = static_cast<std::uint32_t>(height);
+            r_environment.mip_levels = 1;
+            for (std::uint32_t mip_width = r_environment.width,
+                              mip_height = r_environment.height;
+                 mip_width > 1 || mip_height > 1;
+                 mip_width = std::max(mip_width / 2, 1u),
+                              mip_height = std::max(mip_height / 2, 1u))
+            {
+                ++r_environment.mip_levels;
+            }
+            return true;
+        }
+
+        bool create_environment_map_resources(
+            Diligent::IRenderDevice* p_device, Diligent::IDeviceContext* p_context,
+            const EnvironmentMapData* p_environment,
+            Diligent::ITexture* p_fallback_texture,
+            std::uint64_t& r_texture_upload_bytes,
+            Diligent::RefCntAutoPtr<Diligent::ITexture>& r_environment_map,
+            Diligent::RefCntAutoPtr<Diligent::ITextureView>& r_environment_map_srv,
+            Diligent::RefCntAutoPtr<Diligent::ISampler>& r_environment_sampler,
+            float& r_environment_max_mip, bool& r_environment_enabled,
+            std::string& r_diagnostic)
+        {
+            Diligent::SamplerDesc sampler_description;
+            sampler_description.MinFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.MagFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.MipFilter = Diligent::FILTER_TYPE_LINEAR;
+            sampler_description.AddressU = Diligent::TEXTURE_ADDRESS_WRAP;
+            sampler_description.AddressV = Diligent::TEXTURE_ADDRESS_CLAMP;
+            sampler_description.AddressW = Diligent::TEXTURE_ADDRESS_CLAMP;
+            p_device->CreateSampler(sampler_description, &r_environment_sampler);
+            if (!r_environment_sampler)
+            {
+                r_diagnostic = "DiligentCore failed to create the environment-map sampler.";
+                return false;
+            }
+
+            if (p_environment == nullptr)
+            {
+                r_environment_map_srv = p_fallback_texture->GetDefaultView(
+                    Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                if (!r_environment_map_srv)
+                {
+                    r_diagnostic = "DiligentCore failed to create the fallback environment view.";
+                    return false;
+                }
+                return true;
+            }
+
+            Diligent::TextureDesc description;
+            description.Name = "Wednesday HDR environment map";
+            description.Type = Diligent::RESOURCE_DIM_TEX_2D;
+            description.Width = p_environment->width;
+            description.Height = p_environment->height;
+            description.MipLevels = p_environment->mip_levels;
+            description.Format = Diligent::TEX_FORMAT_RGBA32_FLOAT;
+            description.BindFlags =
+                Diligent::BIND_SHADER_RESOURCE | Diligent::BIND_RENDER_TARGET;
+            description.Usage = Diligent::USAGE_DEFAULT;
+            description.MiscFlags = Diligent::MISC_TEXTURE_FLAG_GENERATE_MIPS;
+            p_device->CreateTexture(description, nullptr, &r_environment_map);
+            if (!r_environment_map)
+            {
+                r_diagnostic =
+                    "DiligentCore failed to create the floating-point environment texture.";
+                return false;
+            }
+            r_environment_map_srv = r_environment_map->GetDefaultView(
+                Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+            if (!r_environment_map_srv)
+            {
+                r_diagnostic = "DiligentCore failed to create the environment-map shader view.";
+                return false;
+            }
+
+            Diligent::TextureSubResData source_data;
+            source_data.pData = p_environment->rgba_pixels.data();
+            source_data.Stride =
+                static_cast<Diligent::Uint64>(p_environment->width) * 4 * sizeof(float);
+            const Diligent::Box full_image{0, p_environment->width, 0,
+                                           p_environment->height, 0, 1};
+            p_context->UpdateTexture(
+                r_environment_map, 0, 0, full_image, source_data,
+                Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE,
+                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            p_context->GenerateMips(r_environment_map_srv);
+            r_environment_max_mip = static_cast<float>(p_environment->mip_levels - 1);
+            r_environment_enabled = true;
+            r_texture_upload_bytes +=
+                static_cast<std::uint64_t>(p_environment->rgba_pixels.size()) * sizeof(float);
             return true;
         }
 
@@ -1127,6 +1350,8 @@ void main(in PSInput Input)
             Diligent::IBuffer* p_lighting_constants,
             Diligent::ITextureView* p_shadow_map_view,
             Diligent::ISampler* p_shadow_sampler,
+            Diligent::ITextureView* p_environment_map_view,
+            Diligent::ISampler* p_environment_sampler,
             const assets::CpuMaterial* p_material,
             MaterialGpuResources& r_resources, std::string& r_diagnostic)
         {
@@ -1213,13 +1438,22 @@ void main(in PSInput Input)
             auto* shadow_map_sampler_variable =
                 r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
                                                        "ShadowSampler");
+            auto* environment_map_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "EnvironmentMap");
+            auto* environment_sampler_variable =
+                r_resources.binding->GetVariableByName(Diligent::SHADER_TYPE_PIXEL,
+                                                       "EnvironmentSampler");
             if (texture_variable == nullptr || sampler_variable == nullptr ||
                 constants_variable == nullptr || metallic_roughness_texture_variable == nullptr ||
                 metallic_roughness_sampler_variable == nullptr ||
                 lighting_constants_variable == nullptr || shadow_map_variable == nullptr ||
                 shadow_map_sampler_variable == nullptr || p_base_color_view == nullptr ||
                 p_metallic_roughness_view == nullptr || p_lighting_constants == nullptr ||
-                p_shadow_map_view == nullptr || p_shadow_sampler == nullptr)
+                p_shadow_map_view == nullptr || p_shadow_sampler == nullptr ||
+                environment_map_variable == nullptr ||
+                environment_sampler_variable == nullptr ||
+                p_environment_map_view == nullptr || p_environment_sampler == nullptr)
             {
                 r_diagnostic = "Material shader resources do not match the scene pipeline layout.";
                 return false;
@@ -1232,6 +1466,8 @@ void main(in PSInput Input)
             lighting_constants_variable->Set(p_lighting_constants);
             shadow_map_variable->Set(p_shadow_map_view);
             shadow_map_sampler_variable->Set(p_shadow_sampler);
+            environment_map_variable->Set(p_environment_map_view);
+            environment_sampler_variable->Set(p_environment_sampler);
 
             p_shadow_pipeline->CreateShaderResourceBinding(&r_resources.shadow_binding, true);
             if (!r_resources.shadow_binding)
@@ -1261,11 +1497,13 @@ void main(in PSInput Input)
         }
 
         bool create_scene_gpu_resources(Diligent::IRenderDevice* p_device,
+                                        Diligent::IDeviceContext* p_context,
                                         Diligent::IPipelineState* p_pipeline,
                                         Diligent::IPipelineState* p_shadow_pipeline,
                                         const assets::CpuStaticScene& p_scene,
                                         const RenderSceneData& p_render_data,
                                         bool p_shadows_enabled,
+                                        const EnvironmentMapData* p_environment,
                                         SceneGpuResources& r_resources,
                                         std::uint64_t& r_texture_upload_bytes,
                                         std::string& r_diagnostic)
@@ -1336,6 +1574,15 @@ void main(in PSInput Input)
             {
                 return false;
             }
+            if (!create_environment_map_resources(
+                    p_device, p_context, p_environment, r_resources.white_texture,
+                    r_texture_upload_bytes, r_resources.environment_map,
+                    r_resources.environment_map_srv, r_resources.environment_sampler,
+                    r_resources.environment_max_mip, r_resources.environment_enabled,
+                    r_diagnostic))
+            {
+                return false;
+            }
             for (std::size_t image_index = 0; image_index < p_scene.images.size(); ++image_index)
             {
                 const char* const image_name =
@@ -1387,7 +1634,8 @@ void main(in PSInput Input)
                         material.base_color_sampler,
                         metallic_roughness_view, material.metallic_roughness_sampler,
                         r_resources.lighting_constants, r_resources.shadow_map_srv,
-                        r_resources.shadow_sampler, &material,
+                        r_resources.shadow_sampler, r_resources.environment_map_srv,
+                        r_resources.environment_sampler, &material,
                         r_resources.materials[material_index], r_diagnostic))
                 {
                     return false;
@@ -1401,7 +1649,8 @@ void main(in PSInput Input)
                 default_sampler,
                 r_resources.white_texture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 default_sampler, r_resources.lighting_constants, r_resources.shadow_map_srv,
-                r_resources.shadow_sampler, nullptr,
+                r_resources.shadow_sampler, r_resources.environment_map_srv,
+                r_resources.environment_sampler, nullptr,
                 r_resources.default_material, r_diagnostic);
         }
 
@@ -1526,11 +1775,29 @@ void main(in PSInput Input)
                     "Shadow capture requires a scene and a shadow-casting directional light.";
                 return result;
             }
+            std::optional<EnvironmentMapData> environment_map;
+            if (p_options.environment_map_path)
+            {
+                if (p_scene == nullptr)
+                {
+                    result.diagnostic = "An environment map requires a scene to render.";
+                    return result;
+                }
+                environment_map.emplace();
+                if (!load_environment_map(*p_options.environment_map_path,
+                                          *environment_map, result.diagnostic))
+                    return result;
+            }
             if (p_scene != nullptr)
             {
                 LightingConstants initial_lighting;
                 if (!make_lighting_constants(p_options.directional_lights, RenderView{},
                                              camera ? &*camera : nullptr,
+                                             environment_map.has_value(),
+                                             environment_map
+                                                 ? static_cast<float>(
+                                                       environment_map->mip_levels - 1)
+                                                 : 0.0f,
                                              initial_lighting, result.diagnostic))
                     return result;
             }
@@ -1918,8 +2185,10 @@ void main(in PSInput Input)
                             return result;
                         }
                         if (!create_scene_gpu_resources(
-                                device, scene_pipeline, shadow_pipeline, *p_scene, *prepared.data,
-                                shadow_direction.has_value(), scene_gpu_resources,
+                                device, context, scene_pipeline, shadow_pipeline, *p_scene,
+                                *prepared.data, shadow_direction.has_value(),
+                                environment_map ? &*environment_map : nullptr,
+                                scene_gpu_resources,
                                 result.benchmark
                                     ? result.benchmark->texture_upload_bytes
                                     : ignored_texture_upload_bytes,
@@ -1975,7 +2244,10 @@ void main(in PSInput Input)
                 {
                     LightingConstants lighting;
                     if (!make_lighting_constants(p_options.directional_lights, view,
-                                                 camera ? &*camera : nullptr, lighting,
+                                                 camera ? &*camera : nullptr,
+                                                 scene_gpu_resources.environment_enabled,
+                                                 scene_gpu_resources.environment_max_mip,
+                                                 lighting,
                                                  result.diagnostic) ||
                         !update_lighting_constants(context, scene_gpu_resources.lighting_constants,
                                                    lighting, result.diagnostic) ||
@@ -2191,6 +2463,7 @@ void main(in PSInput Input)
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
         frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
+        frame_options.environment_map_path = p_options.environment_map_path;
         return run_frames(frame_options, &p_scene, nullptr, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,
@@ -2215,6 +2488,7 @@ void main(in PSInput Input)
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
         frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
+        frame_options.environment_map_path = p_options.environment_map_path;
         return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,

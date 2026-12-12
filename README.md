@@ -130,6 +130,9 @@ frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
 `final-render.bmp` after the first rendered frame. With `--shadow-test`, add
 `--verify-shadow-output` to assert broad depth-map coverage, visible floor and
 cube materials, and a compact shadow in the captured pixels.
+Pass `--environment-map .\tests\fixtures\studio_small_09_2k.hdr` to enable
+HDR environment reflections; when combined with `--shadow-test`, the cube is
+made metallic to make the reflections easier to inspect.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

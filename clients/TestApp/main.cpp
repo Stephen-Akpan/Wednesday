@@ -379,6 +379,7 @@ namespace
         bool shadow_test_seen = false;
         bool shadow_capture_seen = false;
         bool shadow_verification_seen = false;
+        bool environment_map_seen = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
@@ -419,6 +420,17 @@ namespace
                     return false;
                 }
                 scene_seen = true;
+            }
+            else if (argument == "--environment-map" && !environment_map_seen &&
+                     index + 1 < argc)
+            {
+                r_options.renderer.environment_map_path = argv[++index];
+                if (r_options.renderer.environment_map_path->empty())
+                {
+                    std::cerr << "Environment map path must not be empty.\n";
+                    return false;
+                }
+                environment_map_seen = true;
             }
             else if (argument == "--shadow-test" && !shadow_test_seen)
             {
@@ -511,11 +523,12 @@ namespace
     void print_usage()
     {
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
-                     "[--backend d3d12|vulkan] [--frames N] "
+                     "[--environment-map path] [--backend d3d12|vulkan] [--frames N] "
                      "[--capture-shadow directory] [--verify-shadow-output]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
+                     "--environment-map loads a Radiance HDR equirectangular image for reflections. "
                      "--capture-shadow saves the shadow map and rendered frame as BMP files. "
                      "--verify-shadow-output checks captured shadow-fixture pixels.\n";
     }
@@ -550,6 +563,12 @@ int main(int argc, char** argv)
         project.initialise();
         if (options.shadow_test_scene)
         {
+            if (options.renderer.environment_map_path)
+            {
+                Wesd::assets::CpuMaterial& reflective_cube = project.scene().materials.at(1);
+                reflective_cube.metallic = 1.0f;
+                reflective_cube.roughness = 0.2f;
+            }
             options.renderer.directional_lights = {
                 {{-0.55f, -1.0f, -0.35f}, {1.0f, 0.95f, 0.85f}, 2.5f}};
             options.renderer.camera = Wesd::rendering::Camera(
@@ -604,6 +623,9 @@ int main(int argc, char** argv)
 
         std::cout << "Frames rendered: " << result.frames_rendered
                   << "; Shadow indexed draws: " << result.shadow_indexed_draws << '\n';
+        if (options.renderer.environment_map_path)
+            std::cout << "Environment map loaded: "
+                      << options.renderer.environment_map_path->string() << '\n';
         if (options.renderer.shadow_capture_directory)
         {
             std::cout << "Shadow debug images: "
