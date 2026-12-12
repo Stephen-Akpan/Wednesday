@@ -125,7 +125,9 @@ to select Vulkan, or `--frames 30` for a bounded run. Hold the right mouse
 button to look; WASD moves, Space/Control move vertically, Shift moves faster,
 and Escape closes. Use `--shadow-test` for a procedural cube-over-floor scene
 that isolates directional shadow artifacts. GPU integration tests continue to
-cover Sponza as well.
+cover Sponza as well. To save a depth visualization and the corresponding final
+frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
+`final-render.bmp` after the first rendered frame.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

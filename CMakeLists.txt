@@ -300,7 +300,9 @@ if(BUILD_TESTING)
                 COMMAND TestApp
                     --shadow-test
                     --backend ${backend}
-                    --frames 5)
+                    --frames 5
+                    --capture-shadow
+                    "${CMAKE_CURRENT_BINARY_DIR}/shadow-fixture-${backend}")
             set_tests_properties(
                 wednesday-test-app-shadow-fixture-${backend}-integration
                 PROPERTIES

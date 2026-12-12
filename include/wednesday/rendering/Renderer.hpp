@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -47,6 +48,7 @@ namespace Wesd::rendering
         std::optional<WindowResizeProbe> resize_probe;
         std::optional<std::size_t> benchmark_warmup_frames;
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
+        std::optional<std::filesystem::path> shadow_capture_directory;
     };
 
     struct InteractiveSceneOptions
@@ -59,6 +61,7 @@ namespace Wesd::rendering
         std::optional<Camera> camera;
         bool free_look_camera = false;
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
+        std::optional<std::filesystem::path> shadow_capture_directory;
     };
 
     struct RendererBenchmark

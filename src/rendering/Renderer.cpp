@@ -19,6 +19,7 @@
 #include "Common/interface/RefCntAutoPtr.hpp"
 #include "Graphics/GraphicsEngine/interface/Buffer.h"
 #include "Graphics/GraphicsEngine/interface/DeviceContext.h"
+#include "Graphics/GraphicsEngine/interface/Fence.h"
 #include "Graphics/GraphicsEngine/interface/PipelineState.h"
 #include "Graphics/GraphicsEngine/interface/Sampler.h"
 #include "Graphics/GraphicsEngine/interface/RenderDevice.h"
@@ -44,7 +45,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -159,6 +163,263 @@ namespace Wesd::rendering
         }
 
         constexpr float shadow_receiver_bias = 0.0015f;
+
+        bool bmp_row_stride(std::uint32_t p_width, std::uint32_t p_height,
+                            std::uint32_t& r_stride, std::string& r_diagnostic)
+        {
+            const std::uint64_t stride =
+                (static_cast<std::uint64_t>(p_width) * 3 + 3) & ~std::uint64_t{3};
+            const std::uint64_t file_size = 54 + stride * p_height;
+            if (p_width == 0 || p_height == 0 ||
+                p_width > static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
+                p_height >
+                    static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()) ||
+                stride > std::numeric_limits<std::uint32_t>::max() ||
+                file_size > std::numeric_limits<std::uint32_t>::max())
+            {
+                r_diagnostic = "Shadow capture image dimensions exceed the BMP format limits.";
+                return false;
+            }
+            r_stride = static_cast<std::uint32_t>(stride);
+            return true;
+        }
+
+        void write_u16(std::ostream& p_stream, std::uint16_t p_value)
+        {
+            p_stream.put(static_cast<char>(p_value & 0xff));
+            p_stream.put(static_cast<char>((p_value >> 8) & 0xff));
+        }
+
+        void write_u32(std::ostream& p_stream, std::uint32_t p_value)
+        {
+            for (unsigned int shift = 0; shift < 32; shift += 8)
+                p_stream.put(static_cast<char>((p_value >> shift) & 0xff));
+        }
+
+        bool write_bmp_header(std::ostream& p_stream, std::uint32_t p_width,
+                              std::uint32_t p_height, std::uint32_t p_row_stride,
+                              std::string& r_diagnostic)
+        {
+            const std::uint32_t image_size = p_row_stride * p_height;
+            p_stream.put('B');
+            p_stream.put('M');
+            write_u32(p_stream, 54 + image_size);
+            write_u32(p_stream, 0);
+            write_u32(p_stream, 54);
+            write_u32(p_stream, 40);
+            write_u32(p_stream, p_width);
+            write_u32(p_stream, p_height);
+            write_u16(p_stream, 1);
+            write_u16(p_stream, 24);
+            write_u32(p_stream, 0);
+            write_u32(p_stream, image_size);
+            write_u32(p_stream, 2835);
+            write_u32(p_stream, 2835);
+            write_u32(p_stream, 0);
+            write_u32(p_stream, 0);
+            if (!p_stream)
+            {
+                r_diagnostic = "Failed to write a shadow capture BMP header.";
+                return false;
+            }
+            return true;
+        }
+
+        bool write_color_bmp(const std::filesystem::path& p_path,
+                             const Diligent::TextureDesc& p_description,
+                             const Diligent::MappedTextureSubresource& p_mapped,
+                             std::string& r_diagnostic)
+        {
+            const bool bgra = p_description.Format == Diligent::TEX_FORMAT_BGRA8_UNORM ||
+                              p_description.Format == Diligent::TEX_FORMAT_BGRA8_UNORM_SRGB;
+            const bool rgba = p_description.Format == Diligent::TEX_FORMAT_RGBA8_UNORM ||
+                              p_description.Format == Diligent::TEX_FORMAT_RGBA8_UNORM_SRGB;
+            if (!bgra && !rgba)
+            {
+                r_diagnostic = "Shadow capture does not support the swap-chain color format.";
+                return false;
+            }
+
+            std::uint32_t row_stride = 0;
+            if (!bmp_row_stride(p_description.Width, p_description.Height, row_stride,
+                                r_diagnostic))
+                return false;
+            std::ofstream output(p_path, std::ios::binary);
+            if (!output)
+            {
+                r_diagnostic = "Failed to open final-render capture file '" + p_path.string() +
+                               "'.";
+                return false;
+            }
+            if (!write_bmp_header(output, p_description.Width, p_description.Height, row_stride,
+                                  r_diagnostic))
+                return false;
+
+            std::vector<char> row(row_stride, 0);
+            const auto* pixels = static_cast<const std::uint8_t*>(p_mapped.pData);
+            for (std::uint32_t y = p_description.Height; y > 0; --y)
+            {
+                const auto* source = pixels + static_cast<std::size_t>(y - 1) * p_mapped.Stride;
+                for (std::uint32_t x = 0; x < p_description.Width; ++x)
+                {
+                    const std::size_t source_index = static_cast<std::size_t>(x) * 4;
+                    const std::size_t target_index = static_cast<std::size_t>(x) * 3;
+                    row[target_index] = static_cast<char>(source[source_index + (bgra ? 0 : 2)]);
+                    row[target_index + 1] = static_cast<char>(source[source_index + 1]);
+                    row[target_index + 2] = static_cast<char>(source[source_index + (bgra ? 2 : 0)]);
+                }
+                output.write(row.data(), static_cast<std::streamsize>(row.size()));
+            }
+            if (!output)
+            {
+                r_diagnostic = "Failed to write final-render capture file '" + p_path.string() +
+                               "'.";
+                return false;
+            }
+            return true;
+        }
+
+        bool write_shadow_depth_bmp(const std::filesystem::path& p_path,
+                                    const Diligent::TextureDesc& p_description,
+                                    const Diligent::MappedTextureSubresource& p_mapped,
+                                    std::string& r_diagnostic)
+        {
+            if (p_description.Format != Diligent::TEX_FORMAT_D32_FLOAT)
+            {
+                r_diagnostic = "Shadow capture expected a 32-bit floating-point depth texture.";
+                return false;
+            }
+
+            std::uint32_t row_stride = 0;
+            if (!bmp_row_stride(p_description.Width, p_description.Height, row_stride,
+                                r_diagnostic))
+                return false;
+            std::ofstream output(p_path, std::ios::binary);
+            if (!output)
+            {
+                r_diagnostic = "Failed to open shadow-map capture file '" + p_path.string() +
+                               "'.";
+                return false;
+            }
+            if (!write_bmp_header(output, p_description.Width, p_description.Height, row_stride,
+                                  r_diagnostic))
+                return false;
+
+            std::vector<char> row(row_stride, 0);
+            const auto* pixels = static_cast<const std::uint8_t*>(p_mapped.pData);
+            for (std::uint32_t y = p_description.Height; y > 0; --y)
+            {
+                const auto* source = pixels + static_cast<std::size_t>(y - 1) * p_mapped.Stride;
+                for (std::uint32_t x = 0; x < p_description.Width; ++x)
+                {
+                    float depth = 1.0f;
+                    std::memcpy(&depth, source + static_cast<std::size_t>(x) * sizeof(float),
+                                sizeof(depth));
+                    if (!std::isfinite(depth) || depth < 0.0f || depth > 1.0f)
+                    {
+                        r_diagnostic = "Shadow map readback contains an invalid depth value.";
+                        return false;
+                    }
+                    const auto value = static_cast<std::uint8_t>(
+                        std::lround((1.0f - depth) * 255.0f));
+                    const std::size_t target_index = static_cast<std::size_t>(x) * 3;
+                    row[target_index] = static_cast<char>(value);
+                    row[target_index + 1] = static_cast<char>(value);
+                    row[target_index + 2] = static_cast<char>(value);
+                }
+                output.write(row.data(), static_cast<std::streamsize>(row.size()));
+            }
+            if (!output)
+            {
+                r_diagnostic = "Failed to write shadow-map capture file '" + p_path.string() +
+                               "'.";
+                return false;
+            }
+            return true;
+        }
+
+        bool capture_shadow_debug_images(Diligent::IRenderDevice* p_device,
+                                         Diligent::IDeviceContext* p_context,
+                                         Diligent::ITexture* p_shadow_texture,
+                                         Diligent::ITexture* p_color_texture,
+                                         const std::filesystem::path& p_directory,
+                                         std::string& r_diagnostic)
+        {
+            std::error_code error;
+            std::filesystem::create_directories(p_directory, error);
+            if (error)
+            {
+                r_diagnostic = "Failed to create shadow capture directory '" +
+                               p_directory.string() + "': " + error.message();
+                return false;
+            }
+
+            const auto create_staging_texture =
+                [&](Diligent::ITexture* p_source, const char* p_name,
+                    Diligent::RefCntAutoPtr<Diligent::ITexture>& r_staging)
+            {
+                Diligent::TextureDesc description = p_source->GetDesc();
+                description.Name = p_name;
+                description.BindFlags = Diligent::BIND_NONE;
+                description.Usage = Diligent::USAGE_STAGING;
+                description.CPUAccessFlags = Diligent::CPU_ACCESS_READ;
+                p_device->CreateTexture(description, nullptr, &r_staging);
+                if (!r_staging)
+                {
+                    r_diagnostic = std::string("Failed to create staging texture for ") + p_name +
+                                   ".";
+                    return false;
+                }
+                Diligent::CopyTextureAttribs copy{
+                    p_source, Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION, r_staging,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION};
+                p_context->CopyTexture(copy);
+                return true;
+            };
+
+            Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_staging;
+            Diligent::RefCntAutoPtr<Diligent::ITexture> color_staging;
+            Diligent::FenceDesc fence_description;
+            fence_description.Name = "Wednesday shadow capture fence";
+            Diligent::RefCntAutoPtr<Diligent::IFence> capture_fence;
+            p_device->CreateFence(fence_description, &capture_fence);
+            if (!capture_fence)
+            {
+                r_diagnostic = "Failed to create a fence for shadow capture readback.";
+                return false;
+            }
+            if (!create_staging_texture(p_shadow_texture, "Wednesday shadow capture staging",
+                                        shadow_staging) ||
+                !create_staging_texture(p_color_texture, "Wednesday frame capture staging",
+                                        color_staging))
+                return false;
+            p_context->EnqueueSignal(capture_fence, 1);
+            p_context->Flush();
+            capture_fence->Wait(1);
+
+            const auto map_and_write =
+                [&](Diligent::ITexture* p_staging, const std::filesystem::path& p_path,
+                    bool p_shadow_depth)
+            {
+                Diligent::MappedTextureSubresource mapped;
+                p_context->MapTextureSubresource(p_staging, 0, 0, Diligent::MAP_READ,
+                                                  Diligent::MAP_FLAG_DO_NOT_WAIT, nullptr, mapped);
+                if (mapped.pData == nullptr)
+                {
+                    r_diagnostic = "Failed to map a shadow capture staging texture.";
+                    return false;
+                }
+                const Diligent::TextureDesc& description = p_staging->GetDesc();
+                const bool saved = p_shadow_depth
+                    ? write_shadow_depth_bmp(p_path, description, mapped, r_diagnostic)
+                    : write_color_bmp(p_path, description, mapped, r_diagnostic);
+                p_context->UnmapTextureSubresource(p_staging, 0, 0);
+                return saved;
+            };
+
+            return map_and_write(shadow_staging, p_directory / "shadow-map.bmp", true) &&
+                   map_and_write(color_staging, p_directory / "final-render.bmp", false);
+        }
 
         bool make_native_window(GLFWwindow* p_window, Diligent::NativeWindow& r_native)
         {
@@ -470,8 +731,24 @@ void main(in PSInput Input)
                 {11, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {12, 1, 4, Diligent::VT_FLOAT32, Diligent::False},
                 {13, 1, 4, Diligent::VT_FLOAT32, Diligent::False}};
+            constexpr std::array<std::size_t, 11> instance_offsets{
+                offsetof(RenderInstance, clip_transform_x),
+                offsetof(RenderInstance, clip_transform_y),
+                offsetof(RenderInstance, clip_transform_z),
+                offsetof(RenderInstance, clip_transform_w),
+                offsetof(RenderInstance, normal_transform_x),
+                offsetof(RenderInstance, normal_transform_y),
+                offsetof(RenderInstance, normal_transform_z),
+                offsetof(RenderInstance, shadow_transform_x),
+                offsetof(RenderInstance, shadow_transform_y),
+                offsetof(RenderInstance, shadow_transform_z),
+                offsetof(RenderInstance, shadow_transform_w)};
             for (std::size_t index = 3; index < std::size(layout); ++index)
             {
+                layout[index].RelativeOffset =
+                    static_cast<Diligent::Uint32>(instance_offsets[index - 3]);
+                layout[index].Stride =
+                    static_cast<Diligent::Uint32>(sizeof(RenderInstance));
                 layout[index].Frequency = Diligent::INPUT_ELEMENT_FREQUENCY_PER_INSTANCE;
                 layout[index].InstanceDataStepRate = 1;
             }
@@ -1238,6 +1515,13 @@ void main(in PSInput Input)
                 shadow_light == p_options.directional_lights.end()
                     ? std::nullopt
                     : std::optional<math::Vector3>(shadow_light->direction);
+            if (p_options.shadow_capture_directory &&
+                (p_scene == nullptr || !shadow_direction))
+            {
+                result.diagnostic =
+                    "Shadow capture requires a scene and a shadow-casting directional light.";
+                return result;
+            }
             if (p_scene != nullptr)
             {
                 LightingConstants initial_lighting;
@@ -1423,6 +1707,7 @@ void main(in PSInput Input)
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
             bool scene_data_dirty = true;
+            bool shadow_capture_completed = false;
             RenderView view;
             FreeLookCameraController free_look_controller;
             bool cursor_captured = false;
@@ -1810,6 +2095,21 @@ void main(in PSInput Input)
                     result.benchmark->instance_upload_bytes +=
                         scene_instances.size() * sizeof(RenderInstance);
                 }
+                if (p_options.shadow_capture_directory && !shadow_capture_completed)
+                {
+                    context->SetRenderTargets(
+                        0, nullptr, nullptr,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    if (!capture_shadow_debug_images(
+                            device, context, scene_gpu_resources.shadow_map,
+                            back_buffer->GetTexture(), *p_options.shadow_capture_directory,
+                            result.diagnostic))
+                    {
+                        context->Flush();
+                        return result;
+                    }
+                    shadow_capture_completed = true;
+                }
                 swap_chain->Present(1);
                 ++result.frames_rendered;
                 if (p_options.resize_probe && !resize_requested &&
@@ -1886,6 +2186,7 @@ void main(in PSInput Input)
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
+        frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
         return run_frames(frame_options, &p_scene, nullptr, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,
@@ -1909,6 +2210,7 @@ void main(in PSInput Input)
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
         frame_options.directional_lights = p_options.directional_lights;
+        frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
         return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,

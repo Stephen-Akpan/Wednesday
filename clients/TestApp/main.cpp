@@ -25,6 +25,7 @@ namespace
         Wesd::rendering::InteractiveSceneOptions renderer;
         std::optional<std::size_t> frame_limit;
         std::filesystem::path scene_path;
+        std::filesystem::path shadow_capture_directory;
         bool shadow_test_scene = false;
     };
 
@@ -187,6 +188,7 @@ namespace
         bool frames_seen = false;
         bool scene_seen = false;
         bool shadow_test_seen = false;
+        bool shadow_capture_seen = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
@@ -232,6 +234,17 @@ namespace
             {
                 r_options.shadow_test_scene = true;
                 shadow_test_seen = true;
+            }
+            else if (argument == "--capture-shadow" && !shadow_capture_seen &&
+                     index + 1 < argc)
+            {
+                r_options.shadow_capture_directory = argv[++index];
+                if (r_options.shadow_capture_directory.empty())
+                {
+                    std::cerr << "Shadow capture directory must not be empty.\n";
+                    return false;
+                }
+                shadow_capture_seen = true;
             }
             else
             {
@@ -297,10 +310,12 @@ namespace
     void print_usage()
     {
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
-                     "[--backend d3d12|vulkan] [--frames N]\n"
+                     "[--backend d3d12|vulkan] [--frames N] "
+                     "[--capture-shadow directory]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
-                     "--shadow-test uses a cube over a floor.\n";
+                     "--shadow-test uses a cube over a floor. "
+                     "--capture-shadow saves the shadow map and rendered frame as BMP files.\n";
     }
 } // namespace
 
@@ -350,6 +365,8 @@ int main(int argc, char** argv)
                 Wesd::math::radians(70.0f), 0.05f, 100.0f);
         }
         options.renderer.directional_lights.front().casts_shadows = true;
+        if (!options.shadow_capture_directory.empty())
+            options.renderer.shadow_capture_directory = options.shadow_capture_directory;
         options.renderer.free_look_camera = true;
         options.renderer.frame_update =
             [&project](float p_delta)
@@ -374,6 +391,14 @@ int main(int argc, char** argv)
 
         std::cout << "Frames rendered: " << result.frames_rendered
                   << "; Shadow indexed draws: " << result.shadow_indexed_draws << '\n';
+        if (options.renderer.shadow_capture_directory)
+        {
+            std::cout << "Shadow debug images: "
+                      << (*options.renderer.shadow_capture_directory / "shadow-map.bmp").string()
+                      << " and "
+                      << (*options.renderer.shadow_capture_directory / "final-render.bmp").string()
+                      << '\n';
+        }
         for (const std::string& warning : result.warnings)
             std::cout << "Warning: " << warning << '\n';
         return 0;
