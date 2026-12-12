@@ -5,8 +5,9 @@
 Implementation underway. The Phase 5 renderer and sandbox build in MSVC Debug
 and Release. Headless tests retain the small fixtures, while the bounded
 renderer, benchmark, sandbox, and TestApp GPU integrations use Sponza on D3D12
-and Vulkan. Debug and Release CTest each pass 19/19. Pixel-level material
-and shadow output, plus manual interactive controls, remain unverified.
+and Vulkan. Debug and Release CTest each pass 21/21. The cube-over-floor
+shadow fixture has pixel-level GPU output checks on both backends. Pixel-level
+Sponza material output and manual interactive controls remain unverified.
 
 The renderer sandbox's controls now use the engine-owned `InputBus`: GLFW
 callbacks enqueue typed input events, and the renderer consumes held-key state
@@ -206,9 +207,11 @@ behavior from measurements and documented GPU constraints.
 texel-stabilized 24 x 24 world-unit coverage and 40-unit depth range; other
 views fit the map to the transformed scene. The depth pass respects alpha-mask
 materials; blended alpha continues to use the renderer's opaque fallback.
-Multiple shadow-casting lights are rejected explicitly. Bounded Sponza and
-cube-over-floor TestApp integrations verify draw submission on D3D12 and Vulkan.
-Cascades, point/spot shadows, pixel-level output checks, and visual tuning of
+Multiple shadow-casting lights are rejected explicitly. Bounded Sponza GPU
+integrations verify draw submission on D3D12 and Vulkan. The cube-over-floor
+TestApp integration checks broad shadow-map depth coverage, visible floor and
+cube pixels, and a compact shadow in the final frame on both backends.
+Cascades, point/spot shadows, Sponza pixel-level checks, and visual tuning of
 bias and acne remain outstanding.
 
 **Exit gate:** inspect shadow coverage and bias on representative scenes, add

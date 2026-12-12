@@ -127,7 +127,9 @@ and Escape closes. Use `--shadow-test` for a procedural cube-over-floor scene
 that isolates directional shadow artifacts. GPU integration tests continue to
 cover Sponza as well. To save a depth visualization and the corresponding final
 frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
-`final-render.bmp` after the first rendered frame.
+`final-render.bmp` after the first rendered frame. With `--shadow-test`, add
+`--verify-shadow-output` to assert broad depth-map coverage, visible floor and
+cube materials, and a compact shadow in the captured pixels.
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and

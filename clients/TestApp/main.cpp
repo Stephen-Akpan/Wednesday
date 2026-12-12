@@ -5,17 +5,23 @@
 #include "wednesday/math/Scalar.hpp"
 #include "wednesday/rendering/Renderer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -27,7 +33,190 @@ namespace
         std::filesystem::path scene_path;
         std::filesystem::path shadow_capture_directory;
         bool shadow_test_scene = false;
+        bool verify_shadow_output = false;
     };
+
+    struct PixelRegion
+    {
+        std::uint64_t count = 0;
+        std::uint32_t min_x = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t min_y = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t max_x = 0;
+        std::uint32_t max_y = 0;
+
+        void include(std::uint32_t p_x, std::uint32_t p_y)
+        {
+            ++count;
+            min_x = std::min(min_x, p_x);
+            min_y = std::min(min_y, p_y);
+            max_x = std::max(max_x, p_x);
+            max_y = std::max(max_y, p_y);
+        }
+
+        std::uint32_t width() const { return count == 0 ? 0 : max_x - min_x + 1; }
+        std::uint32_t height() const { return count == 0 ? 0 : max_y - min_y + 1; }
+    };
+
+    std::uint16_t bmp_u16(const std::array<std::uint8_t, 54>& p_header,
+                          std::size_t p_offset)
+    {
+        return static_cast<std::uint16_t>(p_header[p_offset]) |
+               static_cast<std::uint16_t>(p_header[p_offset + 1] << 8);
+    }
+
+    std::uint32_t bmp_u32(const std::array<std::uint8_t, 54>& p_header,
+                          std::size_t p_offset)
+    {
+        return static_cast<std::uint32_t>(p_header[p_offset]) |
+               (static_cast<std::uint32_t>(p_header[p_offset + 1]) << 8) |
+               (static_cast<std::uint32_t>(p_header[p_offset + 2]) << 16) |
+               (static_cast<std::uint32_t>(p_header[p_offset + 3]) << 24);
+    }
+
+    template <typename PixelVisitor>
+    bool visit_bmp_pixels(const std::filesystem::path& p_path, PixelVisitor&& p_visit,
+                          std::string& r_diagnostic)
+    {
+        std::ifstream input(p_path, std::ios::binary);
+        if (!input)
+        {
+            r_diagnostic = "Failed to open captured image '" + p_path.string() + "'.";
+            return false;
+        }
+
+        std::array<std::uint8_t, 54> header{};
+        input.read(reinterpret_cast<char*>(header.data()),
+                   static_cast<std::streamsize>(header.size()));
+        if (input.gcount() != static_cast<std::streamsize>(header.size()) ||
+            header[0] != 'B' || header[1] != 'M')
+        {
+            r_diagnostic = "Captured image '" + p_path.string() +
+                           "' has an invalid BMP header.";
+            return false;
+        }
+
+        const std::uint32_t pixel_offset = bmp_u32(header, 10);
+        const std::uint32_t dib_size = bmp_u32(header, 14);
+        const std::uint32_t width = bmp_u32(header, 18);
+        const std::uint32_t height = bmp_u32(header, 22);
+        if (dib_size < 40 || pixel_offset < 14ull + dib_size || width == 0 || height == 0 ||
+            width > 8192 || height > 8192 || bmp_u16(header, 26) != 1 ||
+            bmp_u16(header, 28) != 24 || bmp_u32(header, 30) != 0)
+        {
+            r_diagnostic = "Captured image '" + p_path.string() +
+                           "' has an unsupported BMP layout.";
+            return false;
+        }
+
+        const std::uint64_t row_stride =
+            (static_cast<std::uint64_t>(width) * 3 + 3) & ~std::uint64_t{3};
+        const std::uint64_t image_size = row_stride * height;
+        constexpr std::uint64_t maximum_capture_size = 256ull * 1024 * 1024;
+        std::error_code file_error;
+        const std::uintmax_t file_size = std::filesystem::file_size(p_path, file_error);
+        if (file_error || image_size > maximum_capture_size ||
+            static_cast<std::uint64_t>(pixel_offset) + image_size > file_size)
+        {
+            r_diagnostic = "Captured image '" + p_path.string() +
+                           "' is truncated or exceeds the supported size.";
+            return false;
+        }
+
+        input.seekg(static_cast<std::streamoff>(pixel_offset));
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(row_stride));
+        for (std::uint32_t y = 0; y < height; ++y)
+        {
+            input.read(reinterpret_cast<char*>(row.data()),
+                       static_cast<std::streamsize>(row.size()));
+            if (input.gcount() != static_cast<std::streamsize>(row.size()))
+            {
+                r_diagnostic = "Failed to read captured image '" + p_path.string() + "'.";
+                return false;
+            }
+            for (std::uint32_t x = 0; x < width; ++x)
+            {
+                const std::size_t pixel_offset_in_row = static_cast<std::size_t>(x) * 3;
+                p_visit(x, y, row[pixel_offset_in_row + 2], row[pixel_offset_in_row + 1],
+                        row[pixel_offset_in_row]);
+            }
+        }
+        return true;
+    }
+
+    bool verify_shadow_test_output(const std::filesystem::path& p_directory,
+                                   std::string& r_diagnostic)
+    {
+        PixelRegion depth_coverage;
+        if (!visit_bmp_pixels(
+                p_directory / "shadow-map.bmp",
+                [&depth_coverage](std::uint32_t p_x, std::uint32_t p_y, std::uint8_t p_red,
+                                  std::uint8_t, std::uint8_t)
+                {
+                    if (p_red > 8)
+                        depth_coverage.include(p_x, p_y);
+                },
+                r_diagnostic))
+            return false;
+
+        constexpr std::uint64_t minimum_depth_pixels = 300000;
+        constexpr std::uint32_t minimum_depth_extent = 800;
+        if (depth_coverage.count < minimum_depth_pixels ||
+            depth_coverage.width() < minimum_depth_extent ||
+            depth_coverage.height() < minimum_depth_extent)
+        {
+            r_diagnostic = "Shadow map coverage check failed: found " +
+                           std::to_string(depth_coverage.count) + " depth pixels in a " +
+                           std::to_string(depth_coverage.width()) + "x" +
+                           std::to_string(depth_coverage.height()) +
+                           " footprint; expected at least 300000 pixels and an 800x800 footprint.";
+            return false;
+        }
+
+        PixelRegion floor_pixels;
+        PixelRegion cube_pixels;
+        PixelRegion shadow_pixels;
+        if (!visit_bmp_pixels(
+                p_directory / "final-render.bmp",
+                [&floor_pixels, &cube_pixels, &shadow_pixels](
+                    std::uint32_t p_x, std::uint32_t p_y, std::uint8_t p_red,
+                    std::uint8_t p_green, std::uint8_t p_blue)
+                {
+                    const std::uint8_t minimum =
+                        std::min({p_red, p_green, p_blue});
+                    const std::uint8_t maximum =
+                        std::max({p_red, p_green, p_blue});
+                    if (minimum >= 150 && maximum - minimum <= 30)
+                        floor_pixels.include(p_x, p_y);
+                    if (p_red > p_green + 15 && p_green > p_blue + 8 && p_red > 80)
+                        cube_pixels.include(p_x, p_y);
+                    if (minimum >= 60 && maximum <= 145 && maximum - minimum <= 15)
+                        shadow_pixels.include(p_x, p_y);
+                },
+                r_diagnostic))
+            return false;
+
+        constexpr std::uint64_t minimum_floor_pixels = 100000;
+        constexpr std::uint64_t minimum_cube_pixels = 5000;
+        constexpr std::uint64_t minimum_shadow_pixels = 100;
+        constexpr std::uint64_t maximum_shadow_pixels = 5000;
+        constexpr std::uint32_t maximum_shadow_extent = 200;
+        if (floor_pixels.count < minimum_floor_pixels ||
+            cube_pixels.count < minimum_cube_pixels ||
+            shadow_pixels.count < minimum_shadow_pixels ||
+            shadow_pixels.count > maximum_shadow_pixels ||
+            shadow_pixels.width() > maximum_shadow_extent ||
+            shadow_pixels.height() > maximum_shadow_extent)
+        {
+            r_diagnostic = "Final render check failed: floor_pixels=" +
+                           std::to_string(floor_pixels.count) + ", cube_pixels=" +
+                           std::to_string(cube_pixels.count) + ", shadow_pixels=" +
+                           std::to_string(shadow_pixels.count) + ", shadow_extent=" +
+                           std::to_string(shadow_pixels.width()) + "x" +
+                           std::to_string(shadow_pixels.height()) + ".";
+            return false;
+        }
+        return true;
+    }
 
     void append_quad(Wesd::assets::CpuMesh& r_mesh,
                      const std::array<Wesd::math::Vector3, 4>& p_positions,
@@ -189,6 +378,7 @@ namespace
         bool scene_seen = false;
         bool shadow_test_seen = false;
         bool shadow_capture_seen = false;
+        bool shadow_verification_seen = false;
         for (int index = 1; index < argc; ++index)
         {
             const std::string_view argument(argv[index]);
@@ -246,6 +436,11 @@ namespace
                 }
                 shadow_capture_seen = true;
             }
+            else if (argument == "--verify-shadow-output" && !shadow_verification_seen)
+            {
+                r_options.verify_shadow_output = true;
+                shadow_verification_seen = true;
+            }
             else
             {
                 std::cerr << "Invalid or repeated TestApp option.\n";
@@ -255,6 +450,12 @@ namespace
         if (scene_seen && r_options.shadow_test_scene)
         {
             std::cerr << "--scene and --shadow-test cannot be used together.\n";
+            return false;
+        }
+        if (r_options.verify_shadow_output &&
+            (!r_options.shadow_test_scene || r_options.shadow_capture_directory.empty()))
+        {
+            std::cerr << "--verify-shadow-output requires --shadow-test and --capture-shadow.\n";
             return false;
         }
         return true;
@@ -311,11 +512,12 @@ namespace
     {
         std::cerr << "Usage: TestApp [--scene path | --shadow-test] "
                      "[--backend d3d12|vulkan] [--frames N] "
-                     "[--capture-shadow directory]\n"
+                     "[--capture-shadow directory] [--verify-shadow-output]\n"
                   << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
-                     "--capture-shadow saves the shadow map and rendered frame as BMP files.\n";
+                     "--capture-shadow saves the shadow map and rendered frame as BMP files. "
+                     "--verify-shadow-output checks captured shadow-fixture pixels.\n";
     }
 } // namespace
 
@@ -387,6 +589,17 @@ int main(int argc, char** argv)
             std::cerr << (unavailable ? "Renderer unavailable: " : "Renderer failed: ")
                       << result.diagnostic << '\n';
             return unavailable ? 77 : 1;
+        }
+
+        if (options.verify_shadow_output)
+        {
+            std::string diagnostic;
+            if (!verify_shadow_test_output(options.shadow_capture_directory, diagnostic))
+            {
+                std::cerr << "Shadow output verification failed: " << diagnostic << '\n';
+                return 1;
+            }
+            std::cout << "Shadow output checks passed.\n";
         }
 
         std::cout << "Frames rendered: " << result.frames_rendered

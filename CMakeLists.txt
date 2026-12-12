@@ -302,12 +302,13 @@ if(BUILD_TESTING)
                     --backend ${backend}
                     --frames 5
                     --capture-shadow
-                    "${CMAKE_CURRENT_BINARY_DIR}/shadow-fixture-${backend}")
+                    "${CMAKE_CURRENT_BINARY_DIR}/shadow-fixture-${backend}"
+                    --verify-shadow-output)
             set_tests_properties(
                 wednesday-test-app-shadow-fixture-${backend}-integration
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 10"
+                    PASS_REGULAR_EXPRESSION "Shadow output checks passed"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
         endforeach()
