@@ -45,8 +45,7 @@ The initial lighting path supports direct directional-light specular and
 diffuse response, alpha-mask and sorted alpha-blend materials, three cascaded
 directional shadow maps for perspective views, and optional HDR environment
 reflections. Normal maps use `TEXCOORD_0` with per-fragment tangent frames.
-Animation, skinning, and editor features remain unsupported. See the
-[Phase 5 renderer plan](docs/PHASE_5_PLAN.md) for scope and remaining work.
+Animation, skinning, and editor features remain unsupported.
 
 ## Build and test
 
@@ -151,6 +150,18 @@ made metallic to make the reflections easier to inspect.
 interactive renderer invokes `process` every frame; `--frames` is optional and
 exists for automated tests.
 
+The manifest-driven `Wednesday Runtime` target loads a serialized project
+scene, resolves static-mesh paths under the project asset root, and applies
+manifest window and renderer settings. Run the bounded fixture with:
+
+```powershell
+& 'C:\wednesday-render-build\Debug\Wednesday Runtime.exe' `
+  --project .\tests\fixtures\runtime-d3d12.wproj.json --frames 3
+```
+
+The equivalent Vulkan fixture is `runtime-vulkan.wproj.json`. Both fixtures
+are used by the bounded D3D12/Vulkan runtime integration tests.
+
 Run a repeatable, bounded renderer benchmark against a scene:
 
 ```powershell
@@ -168,34 +179,20 @@ when comparing runs. The recorded [Sponza Release baseline](docs/SPONZA_BENCHMAR
 uses 20 warm-up frames and 100 measured frames on the current Windows machine;
 timings are observations rather than performance promises.
 
-## Design and roadmap
+## Architecture and verification
 
 The renderer is optional: the engine core and ordinary test suite do not
 require a window, graphics SDK, or GPU. GPU resource creation, updates, and
 submission stay on the renderer thread; worker threads handle CPU-side asset
 work. The input bus accepts queued events across threads and dispatches them
-on its owning thread.
+on its owning thread. The project runtime loads versioned project and scene
+files, owns world lifecycle, and feeds immutable world snapshots to the
+renderer. Dynamic GPU topology, physics, audio, scripting, and editor features
+are outside the current scope.
 
-Detailed decisions, scope, and verification notes:
-
-- [Phase 1 plan](docs/PHASE_1_PLAN.md)
-- [Phase 2 plan](docs/PHASE_2_PLAN.md)
-- [Phase 3 plan](docs/PHASE_3_PLAN.md) and
-  [Phase 3 implementation design](docs/PHASE_3_IMPLEMENTATION_DESIGN.md)
-- [Phase 4 plan](docs/PHASE_4_PLAN.md) and
-  [Phase 4 implementation design](docs/PHASE_4_IMPLEMENTATION_DESIGN.md)
-- [Phase 5 renderer plan](docs/PHASE_5_PLAN.md) and
-  [implementation design](docs/PHASE_5_IMPLEMENTATION_DESIGN.md)
-- [Phase 6 game application and client runtime plan](docs/PHASE_6_PLAN.md)
-
-The Phase 6 application host now owns engine-context and project lifecycle
-management for headless/bounded clients. Renderer and window integration remains
-the next Phase 6 slice.
-
-Recent Windows x64 verification includes Debug and Release headless builds,
-the complete Debug CTest suite, and bounded D3D12/Vulkan render, benchmark,
-sandbox, and TestApp integrations using Sponza. The tests verify startup,
-Sponza material batching, shadow pass submission, resize, clean shutdown,
-and threshold-based corridor pixels. The opt-in benchmark reports stable
-payload/draw metrics and a documented representative Release baseline.
-The corridor camera and interactive input were manually verified.
+The Windows x64 Debug and Release configurations build with MSVC. Each
+configuration passes the complete 31-test CTest suite, including bounded
+D3D12 and Vulkan rendering, runtime loading, material, shadow, and environment
+checks. The [Sponza benchmark record](docs/SPONZA_BENCHMARK_BASELINE.md)
+documents its hardware, methodology, draw counts, and timing results; those
+timings are environment-specific and are not performance guarantees.

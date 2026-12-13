@@ -3,7 +3,10 @@
 
 #include "wednesday/serialization/ProjectSerializer.hpp"
 #include "wednesday/serialization/SceneSerializer.hpp"
+#include "wednesday/assets/AssetPipeline.hpp"
+#include "wednesday/scene/RenderNodes.hpp"
 
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -81,6 +84,126 @@ namespace Wesd::tests
                 "scene persistence reused a runtime handle");
         }
 
+        void typed_render_nodes_round_trip_with_asset_loader(const TestOptions&)
+        {
+            World world;
+            const auto mesh = world.add_child(
+                world.root(),
+                std::make_unique<scene::StaticMeshNode>(
+                    "mesh",
+                    std::filesystem::path("models/triangle.gltf"),
+                    std::make_shared<assets::CpuStaticScene>()),
+                2);
+            world.try_get(mesh)->set_local_position({ 1.0f, 2.0f, 3.0f });
+            auto camera = std::make_unique<scene::CameraNode>("camera");
+            camera->set_perspective(1.1f, 0.2f, 250.0f);
+            world.add_child(world.root(), std::move(camera), 3);
+            world.add_child(
+                world.root(),
+                std::make_unique<scene::DirectionalLightNode>(
+                    "sun", math::Vector3{ 0.0f, -1.0f, 0.0f },
+                    math::Vector3{ 0.8f, 0.9f, 1.0f }, 2.5f, true),
+                4);
+
+            const std::string encoded = serialization::serialize_scene(world);
+            const auto asset = std::make_shared<assets::CpuStaticScene>();
+            std::filesystem::path loaded_asset_path;
+            const std::unique_ptr<World> decoded =
+                serialization::deserialize_scene(
+                    encoded,
+                    [&asset, &loaded_asset_path](
+                        const std::filesystem::path& p_asset_path)
+                    {
+                        loaded_asset_path = p_asset_path;
+                        return asset;
+                    });
+            require(loaded_asset_path == std::filesystem::path("models/triangle.gltf"),
+                "static mesh asset path was not passed to the loader");
+            require(serialization::serialize_scene(*decoded) == encoded,
+                "typed render nodes did not round trip canonically");
+            const std::unique_ptr<World> generic_scene =
+                serialization::deserialize_scene(minimal_scene);
+            require(generic_scene->is_valid(generic_scene->root()),
+                "generic schema-v1 scenes did not remain loadable");
+        }
+
+        void static_mesh_serialization_requires_safe_project_relative_assets(
+            const TestOptions&)
+        {
+            const auto loader = [](const std::filesystem::path&)
+            {
+                return std::make_shared<assets::CpuStaticScene>();
+            };
+            const auto rejected = [&loader](const std::filesystem::path& p_asset_path)
+            {
+                try
+                {
+                    World world;
+                    world.add_child(
+                        world.root(),
+                        std::make_unique<scene::StaticMeshNode>(
+                            "mesh", p_asset_path,
+                            std::make_shared<assets::CpuStaticScene>()));
+                    const std::string encoded =
+                        serialization::serialize_scene(world);
+                    (void)serialization::deserialize_scene(encoded, loader);
+                }
+                catch (const std::invalid_argument&)
+                {
+                    return true;
+                }
+                return false;
+            };
+            require(rejected("../outside.gltf"),
+                "static mesh asset path escaping the asset root was accepted");
+            require(rejected(std::filesystem::absolute("outside.gltf")),
+                "absolute static mesh asset path was accepted");
+
+            World safe_world;
+            safe_world.add_child(
+                safe_world.root(),
+                std::make_unique<scene::StaticMeshNode>(
+                    "mesh",
+                    std::filesystem::path("safe.gltf"),
+                    std::make_shared<assets::CpuStaticScene>()));
+            std::string encoded = serialization::serialize_scene(safe_world);
+            const std::string safe_path = "\"asset\": \"safe.gltf\"";
+            const std::size_t asset_offset = encoded.find(safe_path);
+            require(asset_offset != std::string::npos,
+                "serialized mesh asset field was missing");
+            encoded.replace(
+                asset_offset, safe_path.size(), "\"asset\": \"../outside.gltf\"");
+            bool unsafe_document_rejected = false;
+            try
+            {
+                (void)serialization::deserialize_scene(encoded, loader);
+            }
+            catch (const std::invalid_argument&)
+            {
+                unsafe_document_rejected = true;
+            }
+            require(unsafe_document_rejected,
+                "scene decoder accepted an asset path escaping its asset root");
+
+            World in_memory_world;
+            in_memory_world.add_child(
+                in_memory_world.root(),
+                std::make_unique<scene::StaticMeshNode>(
+                    "memory-only",
+                    std::make_shared<assets::CpuStaticScene>()));
+            bool missing_path_rejected = false;
+            try
+            {
+                (void)serialization::serialize_scene(in_memory_world);
+            }
+            catch (const std::invalid_argument&)
+            {
+                missing_path_rejected = true;
+            }
+            require(missing_path_rejected,
+                "in-memory-only static mesh was silently serialized");
+        }
+
         void scene_decoder_rejects_invalid_schema_and_nodes(const TestOptions&)
         {
             require(scene_rejected("{"), "malformed JSON was accepted");
@@ -138,12 +261,27 @@ namespace Wesd::tests
         {
             const serialization::ProjectManifest project =
                 serialization::deserialize_project(
-                    R"({"format":"wednesday.project","version":1,"scene":"scenes/main.wscene.json"})");
+                    R"({"format":"wednesday.project","version":2,"name":"Test Project",
+                    "main_scene":"scenes/main.wscene.json",
+                    "window":{"width":1920,"height":1080},
+                    "asset_root":"assets",
+                    "renderer":{"backend":"vulkan","vsync":false}})");
+            require(project.name == "Test Project" &&
+                    project.window_width == 1920 &&
+                    project.window_height == 1080 &&
+                    project.asset_root == std::filesystem::path("assets") &&
+                    project.renderer_backend == "vulkan" &&
+                    project.renderer_vsync == false,
+                "project runtime settings were not decoded");
             const auto resolved = serialization::resolve_project_scene_path(
                 "C:\\project\\game.wproj.json", project);
             require(resolved == std::filesystem::path(
                     "C:\\project\\scenes\\main.wscene.json"),
                 "project scene path was not resolved relative to its manifest");
+            require(serialization::resolve_project_asset_root(
+                        "C:\\project\\game.wproj.json", project) ==
+                    std::filesystem::path("C:\\project\\assets"),
+                "project asset root was not resolved relative to its manifest");
             require(serialization::serialize_project(project) ==
                 serialization::serialize_project(
                     serialization::deserialize_project(
@@ -161,12 +299,39 @@ namespace Wesd::tests
                 absolute_rejected = true;
             }
             require(absolute_rejected, "absolute project scene path was accepted");
+
+            const serialization::ProjectManifest legacy =
+                serialization::deserialize_project(
+                    R"({"format":"wednesday.project","version":1,
+                    "scene":"scenes/main.wscene.json"})");
+            require(legacy.name == "Wednesday Application" &&
+                    legacy.window_width == 1280 &&
+                    legacy.window_height == 720 &&
+                    legacy.scene_path == std::filesystem::path("scenes/main.wscene.json"),
+                "legacy project schema was not migrated with defaults");
+
+            bool escaping_rejected = false;
+            try
+            {
+                serialization::deserialize_project(
+                    R"({"format":"wednesday.project","version":2,"name":"Invalid",
+                    "main_scene":"../main.wscene.json",
+                    "window":{"width":1280,"height":720}})");
+            }
+            catch (const std::invalid_argument&)
+            {
+                escaping_rejected = true;
+            }
+            require(escaping_rejected,
+                "project scene path escaping the manifest directory was accepted");
         }
     }
 
     void register_serialization_tests(std::vector<TestCase>& r_tests)
     {
         r_tests.push_back({ "serialization", "scene-round-trip", scene_round_trip_preserves_ids_transforms_and_order });
+        r_tests.push_back({ "serialization", "typed-render-nodes", typed_render_nodes_round_trip_with_asset_loader });
+        r_tests.push_back({ "serialization", "static-mesh-asset-paths", static_mesh_serialization_requires_safe_project_relative_assets });
         r_tests.push_back({ "serialization", "scene-validation", scene_decoder_rejects_invalid_schema_and_nodes });
         r_tests.push_back({ "serialization", "additive-fields", scene_decoder_ignores_additive_fields_for_supported_version });
         r_tests.push_back({ "serialization", "project-paths", project_paths_are_relative_and_resolve_from_manifest });

@@ -1,9 +1,12 @@
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
+#include "wednesday/application/ApplicationHost.hpp"
 #include "wednesday/application/Project.hpp"
 #include "wednesday/core/EngineContext.hpp"
 #include "wednesday/math/Scalar.hpp"
 #include "wednesday/rendering/Renderer.hpp"
+#include "wednesday/scene/RenderNodes.hpp"
+#include "wednesday/rendering/RenderWorld.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +40,26 @@ namespace
         bool verify_alpha_output = false;
         bool verify_normal_output = false;
         bool verify_sponza_output = false;
+    };
+
+    class TestAppRendererError final : public std::runtime_error
+    {
+    public:
+        TestAppRendererError(
+            Wesd::rendering::RendererStatus p_status,
+            std::string p_diagnostic)
+            : std::runtime_error(std::move(p_diagnostic)),
+              m_status(p_status)
+        {
+        }
+
+        Wesd::rendering::RendererStatus status() const noexcept
+        {
+            return m_status;
+        }
+
+    private:
+        Wesd::rendering::RendererStatus m_status;
     };
 
     struct PixelRegion
@@ -457,60 +480,164 @@ namespace
     class TestProject final : public Wesd::Project
     {
     public:
-        TestProject(Wesd::EngineContext& p_engine, Wesd::ProjectConfig p_config,
-                    std::filesystem::path p_scene_path,
-                    std::optional<std::size_t> p_frame_limit, bool p_shadow_test_scene)
+        TestProject(
+            Wesd::EngineContext& p_engine,
+            Wesd::ProjectConfig p_config,
+            std::filesystem::path p_scene_path,
+            std::optional<std::size_t> p_frame_limit,
+            bool p_shadow_test_scene,
+            bool p_environment_map,
+            bool p_verify_normal_output,
+            Wesd::rendering::InteractiveSceneOptions p_renderer_options,
+            Wesd::rendering::RendererResult& r_renderer_result)
             : Wesd::Project(std::move(p_config)),
               m_engine(p_engine),
               m_scene_path(std::move(p_scene_path)),
               m_frame_limit(p_frame_limit),
-              m_shadow_test_scene(p_shadow_test_scene)
+              m_shadow_test_scene(p_shadow_test_scene),
+              m_environment_map(p_environment_map),
+              m_verify_normal_output(p_verify_normal_output),
+              m_renderer_options(std::move(p_renderer_options)),
+              m_renderer_result(r_renderer_result)
         {
+            m_renderer_options.frame_limit = p_frame_limit;
+            m_renderer_options.free_look_camera = true;
+            m_renderer_options.frame_update =
+                [this](float p_delta) { return process_render_frame(p_delta); };
+            m_renderer_options.frame_snapshot = [this]()
+            {
+                return Wesd::rendering::extract_render_frame(
+                    scene_host().active_world());
+            };
         }
 
         void initialise() override
         {
-            Wesd::Project::initialise();
+            Wesd::assets::CpuStaticScene scene;
             if (m_shadow_test_scene)
             {
-                m_scene = make_shadow_test_scene();
-                return;
+                scene = make_shadow_test_scene();
             }
-            const std::optional<Wesd::assets::AssetError> import_error =
-                import_scene(m_engine, m_scene_path, m_scene);
-            if (import_error)
+            else
             {
-                throw std::runtime_error(
-                    "Scene import failed [" +
-                    std::to_string(static_cast<int>(import_error->code)) +
-                    "] " + import_error->source_path.string() + " (" + import_error->stage +
-                    "): " + import_error->message);
+                const std::optional<Wesd::assets::AssetError> import_error =
+                    import_scene(m_engine, m_scene_path, scene);
+                if (import_error)
+                {
+                    throw std::runtime_error(
+                        "Scene import failed [" +
+                        std::to_string(static_cast<int>(import_error->code)) +
+                        "] " + import_error->source_path.string() + " (" +
+                        import_error->stage + "): " + import_error->message);
+                }
             }
+
+            if (m_shadow_test_scene && m_environment_map)
+            {
+                Wesd::assets::CpuMaterial& reflective_cube = scene.materials.at(1);
+                reflective_cube.metallic = 1.0f;
+                reflective_cube.roughness = 0.2f;
+            }
+            if (m_verify_normal_output)
+            {
+                for (Wesd::assets::CpuMaterial& material : scene.materials)
+                {
+                    if (!material.normal_image)
+                        continue;
+                    material.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
+                    material.metallic = 0.0f;
+                }
+            }
+
+            std::shared_ptr<const Wesd::assets::CpuStaticScene> scene_resource =
+                std::make_shared<Wesd::assets::CpuStaticScene>(std::move(scene));
+            auto world = std::make_unique<Wesd::scene::World>();
+            world->add_child(
+                world->root(),
+                std::make_unique<Wesd::scene::StaticMeshNode>(
+                    "Static Scene", std::move(scene_resource)));
+
+            if (!m_renderer_options.camera)
+                throw std::logic_error("TestApp requires a configured camera");
+            auto camera = std::make_unique<Wesd::scene::CameraNode>("Camera");
+            const Wesd::rendering::Camera& source_camera =
+                *m_renderer_options.camera;
+            camera->set_perspective(
+                source_camera.vertical_fov_radians(),
+                source_camera.near_clip(),
+                source_camera.far_clip());
+            camera->set_local_transform({
+                {
+                    source_camera.right(),
+                    source_camera.up(),
+                    -source_camera.forward()
+                },
+                source_camera.position()
+            });
+            world->add_child(world->root(), std::move(camera));
+
+            for (std::size_t index = 0;
+                 index < m_renderer_options.directional_lights.size();
+                 ++index)
+            {
+                const Wesd::rendering::DirectionalLight& source_light =
+                    m_renderer_options.directional_lights[index];
+                world->add_child(
+                    world->root(),
+                    std::make_unique<Wesd::scene::DirectionalLightNode>(
+                        "Directional Light " + std::to_string(index),
+                        source_light.direction,
+                        source_light.color,
+                        source_light.intensity,
+                        source_light.casts_shadows));
+            }
+
+            set_initial_world(std::move(world));
+            Wesd::Project::initialise();
+            m_render_snapshot =
+                Wesd::rendering::extract_render_frame(scene_host().active_world());
         }
 
-        bool process(float p_delta) override
+    private:
+        bool process_render_frame(float p_delta)
         {
             if (!Wesd::Project::process(p_delta))
                 return false;
-
+            scene_host().process(p_delta);
             ++m_frames_processed;
             if (m_frame_limit && m_frames_processed >= *m_frame_limit)
                 request_quit();
             return is_running();
         }
 
-        Wesd::assets::CpuStaticScene& scene() noexcept
+        bool process(float) override
         {
-            return m_scene;
+            if (m_renderer_started)
+                return false;
+            m_renderer_started = true;
+            m_renderer_result = Wesd::rendering::run_interactive_scene(
+                m_render_snapshot, m_engine.input(), m_renderer_options);
+            if (m_renderer_result.status !=
+                Wesd::rendering::RendererStatus::Succeeded)
+            {
+                throw TestAppRendererError(
+                    m_renderer_result.status, m_renderer_result.diagnostic);
+            }
+            request_quit();
+            return false;
         }
 
-    private:
         Wesd::EngineContext& m_engine;
         std::filesystem::path m_scene_path;
         std::optional<std::size_t> m_frame_limit;
         bool m_shadow_test_scene;
-        Wesd::assets::CpuStaticScene m_scene;
+        bool m_environment_map;
+        bool m_verify_normal_output;
+        Wesd::rendering::InteractiveSceneOptions m_renderer_options;
+        Wesd::rendering::RendererResult& m_renderer_result;
+        Wesd::rendering::RenderFrameSnapshot m_render_snapshot;
         std::size_t m_frames_processed = 0;
+        bool m_renderer_started = false;
     };
 
     bool parse_options(int argc, char** argv, AppOptions& r_options)
@@ -737,24 +864,13 @@ int main(int argc, char** argv)
 
     try
     {
-        Wesd::EngineContext engine({1, 8}, std::cerr);
         const std::filesystem::path scene_path =
             options.scene_path.empty() && !options.shadow_test_scene
             ? std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
                   "tests" / "fixtures" / "sponza.glb"
             : options.scene_path;
-        TestProject project(engine, { "TestApp", options.renderer.width,
-                                      options.renderer.height }, scene_path,
-                           options.frame_limit, options.shadow_test_scene);
-        project.initialise();
         if (options.shadow_test_scene)
         {
-            if (options.renderer.environment_map_path)
-            {
-                Wesd::assets::CpuMaterial& reflective_cube = project.scene().materials.at(1);
-                reflective_cube.metallic = 1.0f;
-                reflective_cube.roughness = 0.2f;
-            }
             options.renderer.directional_lights = {
                 {{-0.55f, -1.0f, -0.35f}, {1.0f, 0.95f, 0.85f}, 2.5f}};
             options.renderer.camera = Wesd::rendering::Camera(
@@ -773,13 +889,6 @@ int main(int argc, char** argv)
         }
         if (options.verify_normal_output)
         {
-            for (Wesd::assets::CpuMaterial& material : project.scene().materials)
-            {
-                if (!material.normal_image)
-                    continue;
-                material.base_color = {1.0f, 1.0f, 1.0f, 1.0f};
-                material.metallic = 0.0f;
-            }
             options.renderer.camera = Wesd::rendering::Camera(
                 {0.0f, 0.0f, 80.0f}, 0.0f, 0.0f,
                 Wesd::math::radians(60.0f), 0.1f, 500.0f);
@@ -791,18 +900,27 @@ int main(int argc, char** argv)
         if (!options.shadow_capture_directory.empty())
             options.renderer.shadow_capture_directory = options.shadow_capture_directory;
         options.renderer.free_look_camera = true;
-        options.renderer.frame_update =
-            [&project](float p_delta)
-        {
-            return project.process(p_delta);
-        };
-
-        const Wesd::assets::CpuStaticScene& scene = project.scene();
-        const Wesd::rendering::RendererResult result =
-            Wesd::rendering::run_interactive_scene(scene, engine.input(),
-                                                   options.renderer);
-        project.finalise();
-        engine.shutdown();
+        Wesd::ProjectConfig project_config;
+        project_config.title = "TestApp";
+        project_config.window_width = options.renderer.width;
+        project_config.window_height = options.renderer.height;
+        Wesd::rendering::RendererResult result;
+        Wesd::ApplicationHost host({ {1, 8}, 0 }, std::cerr);
+        host.run(
+            [&options, &scene_path, &project_config, &result](
+                Wesd::ProjectContext& p_context)
+            {
+                return std::make_unique<TestProject>(
+                    p_context.engine,
+                    project_config,
+                    scene_path,
+                    options.frame_limit,
+                    options.shadow_test_scene,
+                    options.renderer.environment_map_path.has_value(),
+                    options.verify_normal_output,
+                    options.renderer,
+                    result);
+            });
         if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
             const bool unavailable =
@@ -874,6 +992,15 @@ int main(int argc, char** argv)
         for (const std::string& warning : result.warnings)
             std::cout << "Warning: " << warning << '\n';
         return 0;
+    }
+    catch (const TestAppRendererError& exception)
+    {
+        const bool unavailable =
+            exception.status() ==
+            Wesd::rendering::RendererStatus::EnvironmentUnavailable;
+        std::cerr << (unavailable ? "Renderer unavailable: " : "Renderer failed: ")
+                  << exception.what() << '\n';
+        return unavailable ? 77 : 1;
     }
     catch (const std::exception& exception)
     {

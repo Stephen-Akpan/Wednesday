@@ -1,0 +1,57 @@
+{
+  "format": "wednesday.scene",
+  "version": 1,
+  "root": {
+    "type": "Node",
+    "id": 1,
+    "name": "root",
+    "transform": {
+      "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+      "origin": [0, 0, 0]
+    },
+    "children": [
+      {
+        "type": "StaticMeshNode",
+        "id": 2,
+        "name": "triangle",
+        "asset": "static_triangle.gltf",
+        "transform": {
+          "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+          "origin": [0, 0, 0]
+        },
+        "children": []
+      },
+      {
+        "type": "CameraNode",
+        "id": 3,
+        "name": "camera",
+        "camera": {
+          "vertical_fov": 1.0471975512,
+          "near_clip": 0.1,
+          "far_clip": 1000
+        },
+        "transform": {
+          "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+          "origin": [0, 0, 3]
+        },
+        "children": []
+      },
+      {
+        "type": "DirectionalLightNode",
+        "id": 4,
+        "name": "sun",
+        "light": {
+          "direction": [0, -1, 0],
+          "color": [1, 1, 1],
+          "intensity": 1,
+          "casts_shadows": false
+        },
+        "transform": {
+          "basis": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+          "origin": [0, 0, 0]
+        },
+        "children": []
+      }
+    ]
+  }
+}

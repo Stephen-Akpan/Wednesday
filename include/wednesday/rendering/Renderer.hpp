@@ -3,6 +3,7 @@
 #include "wednesday/core/input/InputBus.hpp"
 #include "wednesday/rendering/Camera.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
+#include "wednesday/rendering/RenderWorld.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -45,6 +46,8 @@ namespace Wesd::rendering
         std::size_t frame_count = 1;
         std::uint32_t width = 1280;
         std::uint32_t height = 720;
+        std::string window_title = "Wednesday";
+        bool vsync = true;
         std::optional<WindowResizeProbe> resize_probe;
         std::optional<std::size_t> benchmark_warmup_frames;
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
@@ -61,7 +64,10 @@ namespace Wesd::rendering
         std::function<bool(float)> frame_update;
         std::optional<Camera> camera;
         bool free_look_camera = false;
+        bool vsync = true;
+        std::string window_title = "Wednesday Application";
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
+        std::function<RenderFrameSnapshot()> frame_snapshot;
         std::optional<std::filesystem::path> shadow_capture_directory;
         std::optional<std::filesystem::path> environment_map_path;
     };
@@ -103,4 +109,8 @@ namespace Wesd::rendering
     RendererResult run_interactive_scene(assets::CpuStaticScene& p_scene,
                                          InputBus& p_input_bus,
                                          const InteractiveSceneOptions& p_options);
+    RendererResult run_interactive_scene(
+        const RenderFrameSnapshot& p_snapshot,
+        InputBus& p_input_bus,
+        const InteractiveSceneOptions& p_options);
 } // namespace Wesd::rendering

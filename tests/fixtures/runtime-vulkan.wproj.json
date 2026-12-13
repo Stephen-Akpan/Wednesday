@@ -1,0 +1,15 @@
+{
+  "format": "wednesday.project",
+  "version": 2,
+  "name": "Wednesday Runtime Vulkan Fixture",
+  "main_scene": "runtime-scene.wscene.json",
+  "window": {
+    "width": 640,
+    "height": 480
+  },
+  "asset_root": ".",
+  "renderer": {
+    "backend": "vulkan",
+    "vsync": false
+  }
+}

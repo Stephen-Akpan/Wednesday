@@ -1,5 +1,15 @@
 {
   "format": "wednesday.project",
-  "scene": "minimal.wscene.json",
-  "version": 1
+  "version": 2,
+  "name": "Minimal Project",
+  "main_scene": "minimal.wscene.json",
+  "window": {
+    "width": 1280,
+    "height": 720
+  },
+  "asset_root": "assets",
+  "renderer": {
+    "backend": "d3d12",
+    "vsync": true
+  }
 }

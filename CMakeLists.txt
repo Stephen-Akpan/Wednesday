@@ -108,9 +108,12 @@ add_library(wednesday_core
     src/assets/AssetPipeline.cpp
     src/assets/GltfStaticSceneImporter.cpp
     src/rendering/Camera.cpp
+    src/rendering/RenderFrameAdapter.cpp
     src/rendering/RenderSceneData.cpp
+    src/rendering/RenderWorld.cpp
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
+    src/scene/RenderNodes.cpp
     src/scene/SceneHost.cpp
     src/scene/World.cpp
 )
@@ -137,6 +140,7 @@ add_executable(wednesday
     tests/MathTests.cpp
     tests/MemoryTests.cpp
     tests/RenderSceneDataTests.cpp
+    tests/RenderWorldTests.cpp
     tests/SceneHostTests.cpp
     tests/SerializationTests.cpp
     tests/TestRunner.cpp
@@ -173,6 +177,20 @@ if(WEDNESDAY_BUILD_RENDERER)
     target_compile_definitions(TestApp PRIVATE
         WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(TestApp PROPERTIES CXX_EXTENSIONS OFF)
+
+    add_executable(
+        Wednesday_Runtime
+        runtime/main.cpp
+        clients/TestApp/RuntimeProject.cpp)
+    target_include_directories(Wednesday_Runtime PRIVATE clients/TestApp)
+    target_link_libraries(Wednesday_Runtime PRIVATE
+        wednesday_core
+        wednesday_math
+        wednesday_renderer)
+    target_compile_features(Wednesday_Runtime PRIVATE cxx_std_20)
+    set_target_properties(Wednesday_Runtime PROPERTIES
+        CXX_EXTENSIONS OFF
+        OUTPUT_NAME "Wednesday Runtime")
 endif()
 
 if(MSVC)
@@ -182,6 +200,7 @@ if(MSVC)
         target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
         target_compile_options(wednesday_renderer_sandbox PRIVATE /W4 /permissive-)
         target_compile_options(TestApp PRIVATE /W4 /permissive-)
+        target_compile_options(Wednesday_Runtime PRIVATE /W4 /permissive-)
     endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -190,6 +209,7 @@ else()
         target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(wednesday_renderer_sandbox PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(TestApp PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(Wednesday_Runtime PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 
@@ -301,6 +321,19 @@ if(BUILD_TESTING)
                 PROPERTIES
                     LABELS "graphics;integration;client;${backend}"
                     PASS_REGULAR_EXPRESSION "Shadow indexed draws: 375"
+                    SKIP_RETURN_CODE 77
+                    TIMEOUT 90)
+            add_test(
+                NAME wednesday-runtime-${backend}-integration
+                COMMAND Wednesday_Runtime
+                    --project
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/runtime-${backend}.wproj.json"
+                    --frames 3)
+            set_tests_properties(
+                wednesday-runtime-${backend}-integration
+                PROPERTIES
+                    LABELS "graphics;integration;runtime;${backend}"
+                    PASS_REGULAR_EXPRESSION "Frames rendered: 3; Draws: 1"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
             add_test(

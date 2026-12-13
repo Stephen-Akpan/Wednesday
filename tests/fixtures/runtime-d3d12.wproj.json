@@ -1,0 +1,15 @@
+{
+  "format": "wednesday.project",
+  "version": 2,
+  "name": "Wednesday Runtime D3D12 Fixture",
+  "main_scene": "runtime-scene.wscene.json",
+  "window": {
+    "width": 640,
+    "height": 480
+  },
+  "asset_root": ".",
+  "renderer": {
+    "backend": "d3d12",
+    "vsync": false
+  }
+}

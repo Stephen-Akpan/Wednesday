@@ -3,10 +3,16 @@
 
 #include "wednesday/application/ApplicationHost.hpp"
 
+#include "wednesday/scene/World.hpp"
+
+#include <functional>
 #include <memory>
+#include <filesystem>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Wesd::tests
 {
@@ -20,7 +26,7 @@ namespace Wesd::tests
                 std::size_t& r_processes,
                 std::size_t& r_finalizations,
                 bool p_fail_during_process = false)
-                : Project({ "HostProject", 640, 480 }),
+                : Project(make_config()),
                   m_initializations(r_initializations),
                   m_processes(r_processes),
                   m_finalizations(r_finalizations),
@@ -51,10 +57,94 @@ namespace Wesd::tests
             }
 
         private:
+            static ProjectConfig make_config()
+            {
+                ProjectConfig config;
+                config.title = "HostProject";
+                config.window_width = 640;
+                config.window_height = 480;
+                return config;
+            }
+
             std::size_t& m_initializations;
             std::size_t& m_processes;
             std::size_t& m_finalizations;
             bool m_fail_during_process;
+        };
+
+        class TracingNode final : public scene::Node
+        {
+        public:
+            TracingNode(std::string p_name, std::vector<std::string>& r_events)
+                : Node(std::move(p_name)), m_events(r_events)
+            {
+            }
+
+            std::function<void()> process_callback;
+
+        protected:
+            void on_enter_tree() override
+            {
+                m_events.push_back(name() + ":enter");
+            }
+
+            void on_process(float) override
+            {
+                m_events.push_back(name() + ":process:start");
+                if (process_callback)
+                    process_callback();
+                m_events.push_back(name() + ":process:end");
+            }
+
+            void on_exit_tree() override
+            {
+                m_events.push_back(name() + ":exit");
+            }
+
+        private:
+            std::vector<std::string>& m_events;
+        };
+
+        class SceneChangeProject final : public Project
+        {
+        public:
+            SceneChangeProject(
+                const std::filesystem::path& p_project_path,
+                const std::filesystem::path& p_scene_path,
+                std::vector<std::string>& r_events)
+                : Project(make_config(p_project_path)),
+                  m_events(r_events),
+                  m_scene_path(p_scene_path)
+            {
+                auto world = std::make_unique<scene::World>();
+                auto node = std::make_unique<TracingNode>("old", m_events);
+                node->process_callback = [this]()
+                {
+                    m_events.push_back("callback:start");
+                    request_scene_change(m_scene_path);
+                    m_events.push_back("callback:end");
+                };
+                world->add_child(world->root(), std::move(node));
+                set_initial_world(std::move(world));
+            }
+
+            bool process(float p_delta) override
+            {
+                m_events.push_back("project:process");
+                return Project::process(p_delta);
+            }
+
+        private:
+            static ProjectConfig make_config(
+                const std::filesystem::path& p_project_path)
+            {
+                ProjectConfig config;
+                config.project_path = p_project_path;
+                return config;
+            }
+
+            std::vector<std::string>& m_events;
+            std::filesystem::path m_scene_path;
         };
 
         void application_host_runs_bounded_project_lifecycle(const TestOptions&)
@@ -151,6 +241,212 @@ namespace Wesd::tests
             require(host.engine().is_shutdown(),
                 "application host did not shut down after factory failure");
         }
+
+        void application_host_loads_project_configuration(const TestOptions&)
+        {
+            std::size_t initializations = 0;
+            std::size_t processes = 0;
+            std::size_t finalizations = 0;
+            std::ostringstream log_output;
+            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            const std::filesystem::path project_path =
+                std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                "tests" / "fixtures" / "minimal.wproj.json";
+            bool context_checked = false;
+
+            const int result = host.run(
+                project_path,
+                [&context_checked, &initializations, &processes, &finalizations](
+                    ProjectContext& p_context)
+                {
+                    require(p_context.project != nullptr &&
+                            p_context.project_path != nullptr &&
+                            p_context.scene_path != nullptr &&
+                            p_context.asset_root != nullptr,
+                        "application host did not provide project context");
+                    require(p_context.project->name == "Minimal Project" &&
+                            p_context.project->window_width == 1280 &&
+                            p_context.project->window_height == 720 &&
+                            p_context.project->renderer_backend == "d3d12" &&
+                            p_context.project->renderer_vsync == true,
+                        "application host exposed incorrect project settings");
+                    require(p_context.project_config.title == "Minimal Project" &&
+                            p_context.project_config.window_width == 1280 &&
+                            p_context.project_config.window_height == 720 &&
+                            p_context.project_config.scene_path.filename() ==
+                                "minimal.wscene.json" &&
+                            p_context.project_config.asset_root.filename() == "assets",
+                        "application host did not build project configuration");
+                    require(p_context.scene_path->filename() == "minimal.wscene.json" &&
+                            p_context.asset_root->filename() == "assets",
+                        "application host did not resolve project-relative paths");
+                    context_checked = true;
+                    return std::make_unique<HostProject>(
+                        initializations, processes, finalizations);
+                });
+
+            require(result == 0 && context_checked,
+                "application host did not run a manifest-backed project");
+            require(initializations == 1 && processes == 1 && finalizations == 1,
+                "manifest-backed project lifecycle was incorrect");
+        }
+
+        void application_host_rejects_invalid_project_before_factory(
+            const TestOptions&)
+        {
+            std::ostringstream log_output;
+            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            const std::filesystem::path project_path =
+                std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                "tests" / "fixtures" / "invalid.wproj.json";
+            bool factory_called = false;
+            bool rejected = false;
+            try
+            {
+                host.run(
+                    project_path,
+                    [&factory_called](ProjectContext&) -> std::unique_ptr<Project>
+                    {
+                        factory_called = true;
+                        return {};
+                    });
+            }
+            catch (const std::runtime_error&)
+            {
+                rejected = true;
+            }
+            require(rejected && !factory_called,
+                "invalid project manifest reached the client factory");
+            require(host.engine().is_shutdown(),
+                "application host did not shut down after manifest failure");
+        }
+
+        void project_scene_change_is_deferred_until_node_callback_returns(
+            const TestOptions&)
+        {
+            std::vector<std::string> events;
+            std::ostringstream log_output;
+            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            const std::filesystem::path project_path =
+                std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                "tests" / "fixtures" / "minimal.wproj.json";
+
+            const int result = host.run(
+                [&project_path, &events](ProjectContext&)
+                {
+                    return std::make_unique<SceneChangeProject>(
+                        project_path, "minimal.wscene.json", events);
+                });
+
+            require(result == 0, "project scene transition failed");
+            require(events == std::vector<std::string>({
+                "old:enter",
+                "project:process",
+                "old:process:start",
+                "callback:start",
+                "callback:end",
+                "old:process:end",
+                "old:exit"
+            }), "scene change interrupted the active node callback");
+        }
+
+        void project_scene_change_reports_invalid_paths_and_load_failures(
+            const TestOptions&)
+        {
+            const std::filesystem::path project_path =
+                std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                "tests" / "fixtures" / "minimal.wproj.json";
+
+            const auto expect_scene_change_failure =
+                [&project_path](const std::filesystem::path& p_scene_path,
+                    bool p_expect_invalid_argument)
+            {
+                std::vector<std::string> events;
+                std::ostringstream log_output;
+                ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+                bool failure_reported = false;
+                try
+                {
+                    host.run(
+                        [&project_path, &p_scene_path, &events](ProjectContext&)
+                        {
+                            return std::make_unique<SceneChangeProject>(
+                                project_path, p_scene_path, events);
+                        });
+                }
+                catch (const std::invalid_argument&)
+                {
+                    failure_reported = p_expect_invalid_argument;
+                }
+                catch (const std::runtime_error&)
+                {
+                    failure_reported = !p_expect_invalid_argument;
+                }
+
+                require(failure_reported,
+                    "scene-change failure was not surfaced with the expected error");
+                require(!events.empty() && events.back() == "old:exit",
+                    "project failure did not exit the active world");
+                require(host.engine().is_shutdown(),
+                    "project failure did not shut down the engine");
+            };
+
+            expect_scene_change_failure(
+                std::filesystem::path("..") / "outside.wscene.json", true);
+            expect_scene_change_failure(
+                std::filesystem::path("\\rooted.wscene.json"), true);
+            expect_scene_change_failure("missing.wscene.json", false);
+        }
+
+        void project_initial_scene_is_loaded_and_entered(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            const std::filesystem::path project_path =
+                std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+                "tests" / "fixtures" / "minimal.wproj.json";
+            bool scene_checked = false;
+
+            const int result = host.run(
+                project_path,
+                [&scene_checked](ProjectContext& p_context)
+                {
+                    class CheckingProject final : public Project
+                    {
+                    public:
+                        CheckingProject(ProjectConfig p_config, bool& r_checked)
+                            : Project(std::move(p_config)), m_checked(r_checked)
+                        {
+                        }
+
+                        void initialise() override
+                        {
+                            Project::initialise();
+                            const scene::World& world =
+                                scene_host().active_world();
+                            const scene::NodeHandle root = world.root();
+                            const scene::Node* root_node = world.try_get(root);
+                            require(root_node != nullptr &&
+                                    root_node->children().size() == 1,
+                                "manifest scene was not loaded into the project");
+                            require(world.global_position(
+                                        root_node->children().front()) ==
+                                    math::Vector3{ 1.0f, 2.0f, 3.0f },
+                                "manifest scene transform was not preserved");
+                            m_checked = true;
+                        }
+
+                    private:
+                        bool& m_checked;
+                    };
+
+                    return std::make_unique<CheckingProject>(
+                        p_context.project_config, scene_checked);
+                });
+
+            require(result == 0 && scene_checked,
+                "project did not enter its configured main scene");
+        }
     }
 
     void register_application_host_tests(std::vector<TestCase>& r_tests)
@@ -163,5 +459,15 @@ namespace Wesd::tests
             application_host_rejects_missing_factory });
         r_tests.push_back({ "application", "factory-failure",
             application_host_finalizes_engine_after_factory_failure });
+        r_tests.push_back({ "application", "project-context",
+            application_host_loads_project_configuration });
+        r_tests.push_back({ "application", "invalid-project",
+            application_host_rejects_invalid_project_before_factory });
+        r_tests.push_back({ "application", "project-scene-transition",
+            project_scene_change_is_deferred_until_node_callback_returns });
+        r_tests.push_back({ "application", "project-scene-change-errors",
+            project_scene_change_reports_invalid_paths_and_load_failures });
+        r_tests.push_back({ "application", "project-initial-scene",
+            project_initial_scene_is_loaded_and_entered });
     }
 } // namespace Wesd::tests

@@ -1,0 +1,10 @@
+{
+  "format": "wednesday.project",
+  "version": 2,
+  "name": "Invalid Project",
+  "main_scene": "../outside.wscene.json",
+  "window": {
+    "width": 1280,
+    "height": 720
+  }
+}

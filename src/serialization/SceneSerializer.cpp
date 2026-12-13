@@ -1,6 +1,7 @@
 #include "wednesday/serialization/SceneSerializer.hpp"
 
 #include "SerializationIO.hpp"
+#include "wednesday/scene/RenderNodes.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -36,7 +37,7 @@ namespace Wesd::serialization
             for (const NodeHandle child : node->children())
                 children.push_back(encode_node(p_world, child));
 
-            return Json{
+            Json encoded{
                 { "type", "Node" },
                 { "id", node->persistent_id() },
                 { "name", node->name() },
@@ -48,8 +49,39 @@ namespace Wesd::serialization
                     }) },
                     { "origin", encode_vector(transform.origin) }
                 } },
-                { "children", std::move(children) }
             };
+
+            if (const auto* mesh = dynamic_cast<const scene::StaticMeshNode*>(node))
+            {
+                if (mesh->asset_path().empty())
+                    throw std::invalid_argument(
+                        "cannot serialize a static mesh without a project asset path");
+                encoded["type"] = "StaticMeshNode";
+                encoded["asset"] = mesh->asset_path().generic_string();
+            }
+            else if (const auto* camera =
+                         dynamic_cast<const scene::CameraNode*>(node))
+            {
+                encoded["type"] = "CameraNode";
+                encoded["camera"] = {
+                    { "vertical_fov", camera->vertical_fov_radians() },
+                    { "near_clip", camera->near_clip() },
+                    { "far_clip", camera->far_clip() }
+                };
+            }
+            else if (const auto* light =
+                         dynamic_cast<const scene::DirectionalLightNode*>(node))
+            {
+                encoded["type"] = "DirectionalLightNode";
+                encoded["light"] = {
+                    { "direction", encode_vector(light->direction()) },
+                    { "color", encode_vector(light->color()) },
+                    { "intensity", light->intensity() },
+                    { "casts_shadows", light->casts_shadows() }
+                };
+            }
+            encoded["children"] = std::move(children);
+            return encoded;
         }
 
         const Json& required_field(const Json& p_object, const char* p_name)
@@ -137,18 +169,25 @@ namespace Wesd::serialization
             return static_cast<PersistentId>(value);
         }
 
+        std::string read_node_type(const Json& p_node)
+        {
+            const Json& type = required_field(p_node, "type");
+            if (!type.is_string())
+                throw std::invalid_argument("scene node type must be a string");
+            return type.get<std::string>();
+        }
+
         NodeHandle decode_node(
             World& r_world,
             NodeHandle p_parent,
             const Json& p_node_json,
             bool p_is_root,
-            std::unordered_set<PersistentId>& r_ids)
+            std::unordered_set<PersistentId>& r_ids,
+            const StaticSceneAssetLoader& p_static_scene_loader)
         {
             if (!p_node_json.is_object())
                 throw std::invalid_argument("each scene node must be a JSON object");
-            const Json& type = required_field(p_node_json, "type");
-            if (!type.is_string() || type.get<std::string>() != "Node")
-                throw std::invalid_argument("scene contains an unknown node type");
+            const std::string type = read_node_type(p_node_json);
 
             const PersistentId id = read_id(p_node_json);
             if (!r_ids.insert(id).second)
@@ -170,12 +209,94 @@ namespace Wesd::serialization
             NodeHandle handle = p_parent;
             if (p_is_root)
             {
+                if (type != "Node")
+                    throw std::invalid_argument(
+                        "scene root must use the built-in Node type");
                 handle = r_world.root();
                 r_world.try_get(handle)->set_local_transform(transform);
             }
             else
             {
-                auto node = std::make_unique<Node>(name.get<std::string>());
+                std::unique_ptr<Node> node;
+                if (type == "Node")
+                {
+                    node = std::make_unique<Node>(name.get<std::string>());
+                }
+                else if (type == "StaticMeshNode")
+                {
+                    const Json& asset = required_field(p_node_json, "asset");
+                    if (!asset.is_string())
+                        throw std::invalid_argument(
+                            "static mesh asset path must be a string");
+                    const std::filesystem::path asset_path(
+                        asset.get<std::string>());
+                    if (asset_path.empty() || asset_path.is_absolute() ||
+                        asset_path.has_root_path())
+                    {
+                        throw std::invalid_argument(
+                            "static mesh asset path must be project-relative");
+                    }
+                    for (const auto& component : asset_path)
+                    {
+                        if (component == "..")
+                            throw std::invalid_argument(
+                                "static mesh asset path cannot escape the asset root");
+                    }
+                    if (!p_static_scene_loader)
+                        throw std::invalid_argument(
+                            "scene static mesh requires a configured asset loader");
+                    std::shared_ptr<const assets::CpuStaticScene> scene_asset =
+                        p_static_scene_loader(asset_path);
+                    if (!scene_asset)
+                        throw std::runtime_error(
+                            "static mesh asset loader returned an empty resource");
+                    node = std::make_unique<scene::StaticMeshNode>(
+                        name.get<std::string>(), asset_path, std::move(scene_asset));
+                }
+                else if (type == "CameraNode")
+                {
+                    const Json& camera = required_field(p_node_json, "camera");
+                    if (!camera.is_object())
+                        throw std::invalid_argument(
+                            "camera node settings must be an object");
+                    auto camera_node =
+                        std::make_unique<scene::CameraNode>(name.get<std::string>());
+                    camera_node->set_perspective(
+                        read_real(required_field(camera, "vertical_fov"),
+                                  "camera.vertical_fov"),
+                        read_real(required_field(camera, "near_clip"),
+                                  "camera.near_clip"),
+                        read_real(required_field(camera, "far_clip"),
+                                  "camera.far_clip"));
+                    node = std::move(camera_node);
+                }
+                else if (type == "DirectionalLightNode")
+                {
+                    const Json& light = required_field(p_node_json, "light");
+                    if (!light.is_object())
+                        throw std::invalid_argument(
+                            "directional light settings must be an object");
+                    const Json& casts_shadows =
+                        required_field(light, "casts_shadows");
+                    if (!casts_shadows.is_boolean())
+                        throw std::invalid_argument(
+                            "directional light casts_shadows must be a boolean");
+                    auto light_node =
+                        std::make_unique<scene::DirectionalLightNode>(
+                            name.get<std::string>(),
+                            read_vector(required_field(light, "direction"),
+                                        "light.direction"),
+                            read_vector(required_field(light, "color"),
+                                        "light.color"),
+                            read_real(required_field(light, "intensity"),
+                                      "light.intensity"),
+                            casts_shadows.get<bool>());
+                    node = std::move(light_node);
+                }
+                else
+                {
+                    throw std::invalid_argument("scene contains an unknown node type");
+                }
                 node->set_local_transform(transform);
                 handle = r_world.add_child(
                     p_parent, std::move(node), id);
@@ -185,7 +306,9 @@ namespace Wesd::serialization
             if (!children.is_array())
                 throw std::invalid_argument("node children must be an array");
             for (const Json& child : children)
-                decode_node(r_world, handle, child, false, r_ids);
+                decode_node(
+                    r_world, handle, child, false, r_ids,
+                    p_static_scene_loader);
             return handle;
         }
     }
@@ -199,7 +322,9 @@ namespace Wesd::serialization
         }.dump(2) + "\n";
     }
 
-    std::unique_ptr<scene::World> deserialize_scene(std::string_view p_json)
+    std::unique_ptr<scene::World> deserialize_scene(
+        std::string_view p_json,
+        const StaticSceneAssetLoader& p_static_scene_loader)
     {
         const Json document = detail::parse_json(p_json, "scene");
         if (!document.is_object())
@@ -213,7 +338,8 @@ namespace Wesd::serialization
         std::unique_ptr<scene::World> world = std::make_unique<scene::World>();
         std::unordered_set<PersistentId> ids;
         decode_node(
-            *world, {}, required_field(document, "root"), true, ids);
+            *world, {}, required_field(document, "root"), true, ids,
+            p_static_scene_loader);
         return world;
     }
 
@@ -222,11 +348,14 @@ namespace Wesd::serialization
         detail::write_text_file(p_path, serialize_scene(p_world));
     }
 
-    std::unique_ptr<scene::World> load_scene_file(const std::filesystem::path& p_path)
+    std::unique_ptr<scene::World> load_scene_file(
+        const std::filesystem::path& p_path,
+        const StaticSceneAssetLoader& p_static_scene_loader)
     {
         try
         {
-            return deserialize_scene(detail::read_text_file(p_path));
+            return deserialize_scene(
+                detail::read_text_file(p_path), p_static_scene_loader);
         }
         catch (const std::exception& exception)
         {

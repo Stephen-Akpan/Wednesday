@@ -75,14 +75,13 @@ namespace Wesd::scene
         void set_local_transform(const math::Transform3D& p_transform);
 
     protected:
+        void verify_owner_thread() const;
         virtual void on_enter_tree();
         virtual void on_process(float p_delta);
         virtual void on_exit_tree();
 
     private:
         friend class World;
-
-        void verify_owner_thread() const;
 
         std::string m_name;
         std::thread::id m_owner_thread;

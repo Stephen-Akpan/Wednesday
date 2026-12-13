@@ -1,6 +1,11 @@
 #pragma once
 
+#include "wednesday/scene/SceneHost.hpp"
+#include "wednesday/serialization/SceneSerializer.hpp"
+
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <string>
 
 namespace Wesd
@@ -10,6 +15,9 @@ namespace Wesd
         std::string title = "Wednesday Application";
         std::uint32_t window_width = 1280;
         std::uint32_t window_height = 720;
+        std::filesystem::path project_path;
+        std::filesystem::path scene_path;
+        std::filesystem::path asset_root;
     };
 
     class Project
@@ -26,12 +34,25 @@ namespace Wesd
         virtual void finalise();
 
         const ProjectConfig& configuration() const noexcept;
+        void set_static_scene_loader(
+            serialization::StaticSceneAssetLoader p_loader);
+        void set_initial_world(std::unique_ptr<scene::World> p_world);
+        scene::SceneHost& scene_host();
+        const scene::SceneHost& scene_host() const;
+        void request_scene_change(const std::filesystem::path& p_scene_path);
         bool is_running() const noexcept;
         bool is_initialised() const noexcept;
         void request_quit() noexcept;
 
     private:
+        friend class ApplicationHost;
+
+        bool run_frame(float p_delta);
+
         ProjectConfig m_config;
+        serialization::StaticSceneAssetLoader m_static_scene_loader;
+        std::unique_ptr<scene::World> m_initial_world;
+        std::unique_ptr<scene::SceneHost> m_scene_host;
         bool m_initialised = false;
         bool m_running = true;
     };

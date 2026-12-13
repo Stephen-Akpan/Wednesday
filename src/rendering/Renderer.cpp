@@ -9,6 +9,7 @@
 
 #include "wednesday/rendering/Renderer.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
+#include "wednesday/rendering/RenderFrameAdapter.hpp"
 #include "wednesday/rendering/FreeLookCameraController.hpp"
 
 #include "wednesday/assets/AssetPipeline.hpp"
@@ -2103,7 +2104,10 @@ void main(in PSInput Input)
                                   bool p_interactive = false, bool p_frame_limited = false,
                                   InputBus* p_input_bus = nullptr,
                                   const Camera* p_camera = nullptr,
-                                  bool p_free_look_camera = false)
+                                  bool p_free_look_camera = false,
+                                  const std::function<RenderFrameSnapshot()>*
+                                      p_frame_snapshot = nullptr,
+                                  const RenderFrameSnapshot* p_initial_snapshot = nullptr)
         {
             RendererResult result;
             if (p_interactive && p_input_bus == nullptr)
@@ -2139,11 +2143,13 @@ void main(in PSInput Input)
             std::optional<Camera> camera;
             if (p_camera != nullptr)
                 camera = *p_camera;
+            std::vector<DirectionalLight> directional_lights =
+                p_options.directional_lights;
             const auto shadow_light = std::find_if(
-                p_options.directional_lights.begin(), p_options.directional_lights.end(),
+                directional_lights.begin(), directional_lights.end(),
                 [](const DirectionalLight& p_light) { return p_light.casts_shadows; });
-            const std::optional<math::Vector3> shadow_direction =
-                shadow_light == p_options.directional_lights.end()
+            std::optional<math::Vector3> shadow_direction =
+                shadow_light == directional_lights.end()
                     ? std::nullopt
                     : std::optional<math::Vector3>(shadow_light->direction);
             if (p_options.shadow_capture_directory &&
@@ -2169,7 +2175,7 @@ void main(in PSInput Input)
             if (p_scene != nullptr)
             {
                 LightingConstants initial_lighting;
-                if (!make_lighting_constants(p_options.directional_lights, RenderView{},
+                if (!make_lighting_constants(directional_lights, RenderView{},
                                              camera ? &*camera : nullptr,
                                              nullptr,
                                              environment_map.has_value(),
@@ -2222,11 +2228,10 @@ void main(in PSInput Input)
             }
 
             glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-            const char* window_title =
-                p_interactive ? "Wednesday Renderer Sandbox" : "Wednesday";
             std::unique_ptr<GLFWwindow, WindowDeleter> window{
                 glfwCreateWindow(static_cast<int>(p_options.width),
-                                 static_cast<int>(p_options.height), window_title, nullptr, nullptr)};
+                                 static_cast<int>(p_options.height),
+                                 p_options.window_title.c_str(), nullptr, nullptr)};
             if (!window)
             {
                 result.status = RendererStatus::EnvironmentUnavailable;
@@ -2361,6 +2366,14 @@ void main(in PSInput Input)
             std::uint32_t prepared_width = 0;
             std::uint32_t prepared_height = 0;
             bool scene_data_dirty = true;
+            std::optional<assets::CpuStaticScene> dynamic_scene;
+            if (p_frame_snapshot != nullptr && *p_frame_snapshot &&
+                p_scene != nullptr && p_mutable_scene == nullptr)
+            {
+                dynamic_scene = *p_scene;
+                p_scene = &*dynamic_scene;
+                p_mutable_scene = &*dynamic_scene;
+            }
             bool shadow_capture_completed = false;
             RenderView view;
             FreeLookCameraController free_look_controller;
@@ -2451,6 +2464,77 @@ void main(in PSInput Input)
                             glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
                         if (p_mutable_scene != nullptr)
                             scene_data_dirty = true;
+                    }
+                    if (p_frame_snapshot != nullptr && *p_frame_snapshot)
+                    {
+                        const RenderFrameSnapshot snapshot =
+                            (*p_frame_snapshot)();
+                        if (p_initial_snapshot != nullptr)
+                        {
+                            const auto& initial_meshes =
+                                p_initial_snapshot->static_meshes();
+                            const auto& current_meshes = snapshot.static_meshes();
+                            if (initial_meshes.size() != current_meshes.size())
+                            {
+                                context->Flush();
+                                result.diagnostic =
+                                    "Render snapshot changed the static scene resource layout.";
+                                return result;
+                            }
+                            for (std::size_t index = 0;
+                                 index < initial_meshes.size();
+                                 ++index)
+                            {
+                                if (initial_meshes[index].scene !=
+                                    current_meshes[index].scene)
+                                {
+                                    context->Flush();
+                                    result.diagnostic =
+                                        "Render snapshot changed a static scene resource "
+                                        "during the renderer run.";
+                                    return result;
+                                }
+                            }
+                        }
+
+                        if (p_mutable_scene == nullptr)
+                        {
+                            context->Flush();
+                            result.diagnostic =
+                                "Frame snapshot updates require a mutable static scene.";
+                            return result;
+                        }
+                        const RenderFrameUpdateResult update =
+                            update_static_scene_transforms(
+                                snapshot, *p_mutable_scene);
+                        if (!update.succeeded())
+                        {
+                            context->Flush();
+                            result.diagnostic = update.diagnostic;
+                            return result;
+                        }
+                        scene_data_dirty = true;
+
+                        if (!p_free_look_camera)
+                            camera = snapshot.active_camera();
+                        directional_lights = snapshot.directional_lights();
+                        const auto current_shadow_light = std::find_if(
+                            directional_lights.begin(), directional_lights.end(),
+                            [](const DirectionalLight& p_light)
+                            { return p_light.casts_shadows; });
+                        shadow_direction =
+                            current_shadow_light == directional_lights.end()
+                                ? std::nullopt
+                                : std::optional<math::Vector3>(
+                                      current_shadow_light->direction);
+                        if (p_options.shadow_capture_directory && !shadow_direction)
+                        {
+                            context->Flush();
+                            result.diagnostic =
+                                "Shadow capture requires a scene and a shadow-casting "
+                                "directional light.";
+                            return result;
+                        }
                     }
                 }
                 int width = 0;
@@ -2629,7 +2713,7 @@ void main(in PSInput Input)
                 if (p_scene != nullptr)
                 {
                     LightingConstants lighting;
-                    if (!make_lighting_constants(p_options.directional_lights, view,
+                    if (!make_lighting_constants(directional_lights, view,
                                                  camera ? &*camera : nullptr,
                                                  &scene_shadow_cascades,
                                                  scene_gpu_resources.environment_enabled,
@@ -2836,7 +2920,7 @@ void main(in PSInput Input)
                     }
                     shadow_capture_completed = true;
                 }
-                swap_chain->Present(1);
+                swap_chain->Present(p_options.vsync ? 1 : 0);
                 ++result.frames_rendered;
                 if (p_options.resize_probe && !resize_requested &&
                     result.frames_rendered == p_options.resize_probe->after_frame)
@@ -2911,13 +2995,18 @@ void main(in PSInput Input)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
+        frame_options.window_title = p_options.window_title;
+        frame_options.vsync = p_options.vsync;
         frame_options.directional_lights = p_options.directional_lights;
         frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
         frame_options.environment_map_path = p_options.environment_map_path;
         return run_frames(frame_options, &p_scene, nullptr, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,
-                          p_options.free_look_camera);
+                          p_options.free_look_camera,
+                          p_options.frame_snapshot
+                              ? &p_options.frame_snapshot
+                              : nullptr);
     }
 
     RendererResult run_interactive_scene(assets::CpuStaticScene& p_scene,
@@ -2936,12 +3025,70 @@ void main(in PSInput Input)
         frame_options.frame_count = p_options.frame_limit.value_or(1);
         frame_options.width = p_options.width;
         frame_options.height = p_options.height;
+        frame_options.window_title = p_options.window_title;
+        frame_options.vsync = p_options.vsync;
         frame_options.directional_lights = p_options.directional_lights;
         frame_options.shadow_capture_directory = p_options.shadow_capture_directory;
         frame_options.environment_map_path = p_options.environment_map_path;
         return run_frames(frame_options, &p_scene, &p_scene, &p_options.frame_update, true,
                           p_options.frame_limit.has_value(), &p_input_bus,
                           p_options.camera ? &*p_options.camera : nullptr,
-                          p_options.free_look_camera);
+                          p_options.free_look_camera,
+                          p_options.frame_snapshot
+                              ? &p_options.frame_snapshot
+                              : nullptr);
+    }
+
+    RendererResult run_interactive_scene(
+        const RenderFrameSnapshot& p_snapshot,
+        InputBus& p_input_bus,
+        const InteractiveSceneOptions& p_options)
+    {
+        RenderFrameSceneResult composed =
+            compose_static_scene(p_snapshot);
+        if (!composed.succeeded())
+        {
+            RendererResult result;
+            result.diagnostic = composed.diagnostic;
+            return result;
+        }
+
+        if (p_options.frame_limit && *p_options.frame_limit == 0)
+        {
+            RendererResult result;
+            result.diagnostic = "Interactive frame limit must be positive.";
+            return result;
+        }
+
+        ClearFrameOptions frame_options;
+        frame_options.backend = p_options.backend;
+        frame_options.frame_count = p_options.frame_limit.value_or(1);
+        frame_options.width = p_options.width;
+        frame_options.height = p_options.height;
+        frame_options.window_title = p_options.window_title;
+        frame_options.vsync = p_options.vsync;
+        frame_options.directional_lights = p_snapshot.directional_lights();
+        frame_options.shadow_capture_directory =
+            p_options.shadow_capture_directory;
+        frame_options.environment_map_path = p_options.environment_map_path;
+        const std::optional<Camera> camera =
+            p_snapshot.active_camera()
+                ? p_snapshot.active_camera()
+                : p_options.camera;
+
+        return run_frames(
+            frame_options,
+            &*composed.scene,
+            &*composed.scene,
+            &p_options.frame_update,
+            true,
+            p_options.frame_limit.has_value(),
+            &p_input_bus,
+            camera ? &*camera : nullptr,
+            p_options.free_look_camera,
+            p_options.frame_snapshot
+                ? &p_options.frame_snapshot
+                : nullptr,
+            &p_snapshot);
     }
 } // namespace Wesd::rendering
