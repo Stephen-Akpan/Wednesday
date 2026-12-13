@@ -1,21 +1,13 @@
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#define GLFW_EXPOSE_NATIVE_WIN32
-#elif defined(__linux__)
-#define GLFW_EXPOSE_NATIVE_X11
-#endif
-
 #include "wednesday/rendering/Renderer.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 #include "wednesday/rendering/RenderFrameAdapter.hpp"
 #include "wednesday/rendering/FreeLookCameraController.hpp"
 
 #include "wednesday/assets/AssetPipeline.hpp"
+#include "../platform/GlfwWindow.hpp"
+#include "../platform/GlfwInputAdapter.hpp"
+#include "GraphicsDevice.hpp"
 
-#include <GLFW/glfw3.h>
-#include <GLFW/glfw3native.h>
 #include <stb_image.h>
 
 #include "Common/interface/RefCntAutoPtr.hpp"
@@ -31,14 +23,6 @@
 #include "Graphics/GraphicsEngine/interface/SwapChain.h"
 #include "Graphics/GraphicsTools/interface/MapHelper.hpp"
 #include "Platforms/interface/NativeWindow.h"
-
-#if defined(_WIN32)
-#include "Graphics/GraphicsEngineD3D12/interface/EngineFactoryD3D12.h"
-#endif
-
-#if defined(_WIN32) || defined(__linux__)
-#include "Graphics/GraphicsEngineVulkan/interface/EngineFactoryVk.h"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -61,110 +45,6 @@ namespace Wesd::rendering
 {
     namespace
     {
-        void input_key_callback(GLFWwindow* p_window, int p_key, int, int p_action, int)
-        {
-            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
-            if (input == nullptr || p_key == GLFW_KEY_UNKNOWN)
-                return;
-
-            InputAction action;
-            switch (p_action)
-            {
-            case GLFW_PRESS:
-            case GLFW_REPEAT:
-                action = InputAction::Press;
-                break;
-            case GLFW_RELEASE:
-                action = InputAction::Release;
-                break;
-            default:
-                return;
-            }
-            input->post(KeyInputEvent{static_cast<KeyCode>(p_key), action,
-                                      p_action == GLFW_REPEAT});
-        }
-
-        void input_mouse_button_callback(GLFWwindow* p_window, int p_button, int p_action, int)
-        {
-            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
-            if (input == nullptr || p_button < GLFW_MOUSE_BUTTON_1 ||
-                p_button > GLFW_MOUSE_BUTTON_LAST)
-                return;
-
-            if (p_action == GLFW_PRESS || p_action == GLFW_RELEASE)
-            {
-                input->post(MouseButtonInputEvent{
-                    static_cast<MouseButton>(p_button),
-                    p_action == GLFW_PRESS ? InputAction::Press : InputAction::Release});
-            }
-        }
-
-        void input_cursor_position_callback(GLFWwindow* p_window, double p_x, double p_y)
-        {
-            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
-            if (input != nullptr)
-                input->post(MouseMoveInputEvent{{p_x, p_y}});
-        }
-
-        void input_scroll_callback(GLFWwindow* p_window, double p_x_offset, double p_y_offset)
-        {
-            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
-            if (input != nullptr)
-                input->post(MouseScrollInputEvent{{p_x_offset, p_y_offset}});
-        }
-
-        void input_focus_callback(GLFWwindow* p_window, int p_focused)
-        {
-            auto* input = static_cast<InputBus*>(glfwGetWindowUserPointer(p_window));
-            if (input != nullptr)
-                input->post(FocusInputEvent{p_focused == GLFW_TRUE});
-        }
-
-        class GlfwLifetime final
-        {
-          public:
-            ~GlfwLifetime()
-            {
-                if (m_initialized)
-                    glfwTerminate();
-            }
-
-            bool initialize(std::string& r_error)
-            {
-                if (glfwInit() == GLFW_TRUE)
-                {
-                    m_initialized = true;
-                    return true;
-                }
-
-                const char* description = nullptr;
-                const int code = glfwGetError(&description);
-                r_error = "GLFW initialization failed";
-                if (description != nullptr)
-                    r_error += ": " + std::string(description);
-                else if (code != GLFW_NO_ERROR)
-                    r_error += " (error " + std::to_string(code) + ")";
-                return false;
-            }
-
-          private:
-            bool m_initialized = false;
-        };
-
-        struct WindowDeleter
-        {
-            void operator()(GLFWwindow* p_window) const
-            {
-                if (p_window != nullptr)
-                    glfwDestroyWindow(p_window);
-            }
-        };
-
-        const char* backend_name(RendererBackend p_backend)
-        {
-            return p_backend == RendererBackend::D3D12 ? "D3D12" : "Vulkan";
-        }
-
         constexpr float shadow_receiver_bias = 0.0015f;
 
         bool bmp_row_stride(std::uint32_t p_width, std::uint32_t p_height,
@@ -422,22 +302,6 @@ namespace Wesd::rendering
 
             return map_and_write(shadow_staging, p_directory / "shadow-map.bmp", true) &&
                    map_and_write(color_staging, p_directory / "final-render.bmp", false);
-        }
-
-        bool make_native_window(GLFWwindow* p_window, Diligent::NativeWindow& r_native)
-        {
-#if defined(_WIN32)
-            r_native.hWnd = glfwGetWin32Window(p_window);
-            return r_native.hWnd != nullptr;
-#elif defined(__linux__)
-            r_native.WindowId = static_cast<Diligent::Uint32>(glfwGetX11Window(p_window));
-            r_native.pDisplay = glfwGetX11Display();
-            return r_native.WindowId != 0 && r_native.pDisplay != nullptr;
-#else
-            (void)p_window;
-            (void)r_native;
-            return false;
-#endif
         }
 
         bool create_scene_pipeline(Diligent::IRenderDevice* p_device,
@@ -2097,6 +1961,244 @@ void main(in PSInput Input)
             return true;
         }
 
+        struct SceneDrawFrame
+        {
+            Diligent::IDeviceContext* context;
+            const assets::CpuStaticScene& scene;
+            Diligent::IBuffer* vertex_buffer;
+            Diligent::IBuffer* index_buffer;
+            Diligent::IBuffer* instance_buffer;
+            Diligent::ITextureView* back_buffer;
+            Diligent::ITextureView* depth_buffer;
+            const std::vector<RenderBatch>& batches;
+            const std::vector<RenderShadowCascade>& shadow_cascades;
+            const std::vector<TransparentRenderDraw>& transparent_draws;
+            bool shadows_enabled;
+        };
+
+        struct SceneDrawCounts
+        {
+            std::size_t indexed_draws = 0;
+            std::size_t transparent_indexed_draws = 0;
+            std::size_t shadow_indexed_draws = 0;
+            std::size_t instances_submitted = 0;
+        };
+
+        class SceneRenderer final
+        {
+        public:
+            bool initialize(
+                Diligent::IRenderDevice* p_device,
+                const Diligent::SwapChainDesc& p_swap_chain_desc,
+                std::string& r_diagnostic)
+            {
+                return create_scene_pipeline(
+                    p_device, p_swap_chain_desc, m_scene_pipeline,
+                    m_transparent_pipeline, m_shadow_pipeline, r_diagnostic);
+            }
+
+            SceneGpuResources& gpu_resources()
+            {
+                return m_gpu_resources;
+            }
+
+            Diligent::IPipelineState* scene_pipeline() const
+            {
+                return m_scene_pipeline;
+            }
+
+            Diligent::IPipelineState* transparent_pipeline() const
+            {
+                return m_transparent_pipeline;
+            }
+
+            Diligent::IPipelineState* shadow_pipeline() const
+            {
+                return m_shadow_pipeline;
+            }
+
+            bool draw(
+                const SceneDrawFrame& p_frame,
+                SceneDrawCounts& r_counts,
+                std::string& r_diagnostic)
+            {
+                Diligent::IDeviceContext* const context = p_frame.context;
+                if (context == nullptr || p_frame.back_buffer == nullptr ||
+                    p_frame.depth_buffer == nullptr)
+                {
+                    r_diagnostic = "Scene render targets are unavailable.";
+                    return false;
+                }
+
+                if (p_frame.shadows_enabled)
+                {
+                    if (p_frame.shadow_cascades.empty() ||
+                        p_frame.shadow_cascades.size() >
+                            directional_shadow_cascade_count)
+                    {
+                        r_diagnostic =
+                            "Scene preparation did not produce valid directional shadow cascades.";
+                        return false;
+                    }
+
+                    Diligent::Viewport shadow_viewport;
+                    shadow_viewport.TopLeftX = 0.0f;
+                    shadow_viewport.TopLeftY = 0.0f;
+                    shadow_viewport.Width =
+                        static_cast<float>(directional_shadow_map_resolution);
+                    shadow_viewport.Height =
+                        static_cast<float>(directional_shadow_map_resolution);
+                    shadow_viewport.MinDepth = 0.0f;
+                    shadow_viewport.MaxDepth = 1.0f;
+                    context->SetViewports(1, &shadow_viewport, 0, 0);
+                    Diligent::IBuffer* shadow_vertex_buffers[] = {
+                        p_frame.vertex_buffer, p_frame.instance_buffer};
+                    constexpr Diligent::Uint64 shadow_vertex_offsets[] = {0, 0};
+                    context->SetVertexBuffers(
+                        0, 2, shadow_vertex_buffers, shadow_vertex_offsets,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                        Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
+                    context->SetIndexBuffer(
+                        p_frame.index_buffer, 0,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    context->SetPipelineState(m_shadow_pipeline);
+                    for (std::size_t cascade_index = 0;
+                         cascade_index < p_frame.shadow_cascades.size();
+                         ++cascade_index)
+                    {
+                        Diligent::ITextureView* const shadow_dsv =
+                            m_gpu_resources.shadow_map_dsvs[cascade_index];
+                        if (shadow_dsv == nullptr ||
+                            !update_shadow_constants(
+                                context, m_gpu_resources.shadow_constants,
+                                p_frame.shadow_cascades[cascade_index],
+                                r_diagnostic))
+                        {
+                            if (r_diagnostic.empty())
+                                r_diagnostic =
+                                    "Directional shadow cascade has no depth-stencil view.";
+                            return false;
+                        }
+                        context->SetRenderTargets(
+                            0, nullptr, shadow_dsv,
+                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                        context->ClearDepthStencil(
+                            shadow_dsv, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
+                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                        for (const RenderBatch& batch : p_frame.batches)
+                        {
+                            if (batch.material_index &&
+                                p_frame.scene.materials[*batch.material_index].alpha_mode ==
+                                    assets::CpuMaterial::AlphaMode::Blend)
+                                continue;
+                            const MaterialGpuResources& material =
+                                batch.material_index
+                                    ? m_gpu_resources.materials[*batch.material_index]
+                                    : m_gpu_resources.default_material;
+                            context->CommitShaderResources(
+                                material.shadow_binding,
+                                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                            Diligent::DrawIndexedAttribs draw;
+                            draw.NumIndices = batch.index_count;
+                            draw.IndexType = Diligent::VT_UINT32;
+                            draw.NumInstances = batch.instance_count;
+                            draw.FirstIndexLocation = batch.first_index;
+                            draw.BaseVertex = batch.base_vertex;
+                            draw.FirstInstanceLocation = batch.first_instance;
+                            draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
+                            context->DrawIndexed(draw);
+                            ++r_counts.shadow_indexed_draws;
+                        }
+                    }
+                }
+
+                Diligent::ITextureView* back_buffer = p_frame.back_buffer;
+                context->SetRenderTargets(
+                    1, &back_buffer, p_frame.depth_buffer,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
+                context->ClearRenderTarget(
+                    p_frame.back_buffer, clear_color,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                context->ClearDepthStencil(
+                    p_frame.depth_buffer, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                context->SetViewports(1, nullptr, 0, 0);
+                Diligent::IBuffer* vertex_buffers[] = {
+                    p_frame.vertex_buffer, p_frame.instance_buffer};
+                constexpr Diligent::Uint64 vertex_offsets[] = {0, 0};
+                context->SetVertexBuffers(
+                    0, 2, vertex_buffers, vertex_offsets,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
+                    Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
+                context->SetIndexBuffer(
+                    p_frame.index_buffer, 0,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                context->SetPipelineState(m_scene_pipeline);
+                for (const RenderBatch& batch : p_frame.batches)
+                {
+                    if (batch.material_index &&
+                        p_frame.scene.materials[*batch.material_index].alpha_mode ==
+                            assets::CpuMaterial::AlphaMode::Blend)
+                        continue;
+                    const MaterialGpuResources& material =
+                        batch.material_index
+                            ? m_gpu_resources.materials[*batch.material_index]
+                            : m_gpu_resources.default_material;
+                    context->CommitShaderResources(
+                        material.binding,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    Diligent::DrawIndexedAttribs draw;
+                    draw.NumIndices = batch.index_count;
+                    draw.IndexType = Diligent::VT_UINT32;
+                    draw.NumInstances = batch.instance_count;
+                    draw.FirstIndexLocation = batch.first_index;
+                    draw.BaseVertex = batch.base_vertex;
+                    draw.FirstInstanceLocation = batch.first_instance;
+                    draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
+                    context->DrawIndexed(draw);
+                    ++r_counts.indexed_draws;
+                    r_counts.instances_submitted += batch.instance_count;
+                }
+
+                if (!p_frame.transparent_draws.empty())
+                {
+                    context->SetPipelineState(m_transparent_pipeline);
+                    for (const TransparentRenderDraw& transparent_draw :
+                         p_frame.transparent_draws)
+                    {
+                        const RenderBatch& batch =
+                            p_frame.batches[transparent_draw.batch_index];
+                        const MaterialGpuResources& material =
+                            m_gpu_resources.materials[*batch.material_index];
+                        context->CommitShaderResources(
+                            material.transparent_binding,
+                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                        Diligent::DrawIndexedAttribs draw;
+                        draw.NumIndices = batch.index_count;
+                        draw.IndexType = Diligent::VT_UINT32;
+                        draw.NumInstances = 1;
+                        draw.FirstIndexLocation = batch.first_index;
+                        draw.BaseVertex = batch.base_vertex;
+                        draw.FirstInstanceLocation =
+                            transparent_draw.instance_index;
+                        draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
+                        context->DrawIndexed(draw);
+                        ++r_counts.indexed_draws;
+                        ++r_counts.transparent_indexed_draws;
+                        ++r_counts.instances_submitted;
+                    }
+                }
+                return true;
+            }
+
+        private:
+            Diligent::RefCntAutoPtr<Diligent::IPipelineState> m_scene_pipeline;
+            Diligent::RefCntAutoPtr<Diligent::IPipelineState> m_transparent_pipeline;
+            Diligent::RefCntAutoPtr<Diligent::IPipelineState> m_shadow_pipeline;
+            SceneGpuResources m_gpu_resources;
+        };
+
         RendererResult run_frames(const ClearFrameOptions& p_options,
                                   const assets::CpuStaticScene* p_scene,
                                   assets::CpuStaticScene* p_mutable_scene,
@@ -2143,8 +2245,7 @@ void main(in PSInput Input)
             std::optional<Camera> camera;
             if (p_camera != nullptr)
                 camera = *p_camera;
-            std::vector<DirectionalLight> directional_lights =
-                p_options.directional_lights;
+            std::vector<DirectionalLight> directional_lights = p_options.directional_lights;
             const auto shadow_light = std::find_if(
                 directional_lights.begin(), directional_lights.end(),
                 [](const DirectionalLight& p_light) { return p_light.casts_shadows; });
@@ -2220,125 +2321,58 @@ void main(in PSInput Input)
             result.diagnostic = "The GLFW native-window adapter is not supported on this platform.";
             return result;
 #else
-            GlfwLifetime glfw;
-            if (!glfw.initialize(result.diagnostic))
+            platform::GlfwWindow window;
+            if (!window.initialize(
+                    p_options.width, p_options.height,
+                    p_options.window_title,
+                    result.diagnostic))
             {
                 result.status = RendererStatus::EnvironmentUnavailable;
                 return result;
             }
-
-            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-            std::unique_ptr<GLFWwindow, WindowDeleter> window{
-                glfwCreateWindow(static_cast<int>(p_options.width),
-                                 static_cast<int>(p_options.height),
-                                 p_options.window_title.c_str(), nullptr, nullptr)};
-            if (!window)
+            platform::GlfwInputAdapter input_adapter;
+            if (p_interactive &&
+                !input_adapter.attach(window.glfw_handle(), *p_input_bus))
             {
-                result.status = RendererStatus::EnvironmentUnavailable;
-                const char* description = nullptr;
-                const int code = glfwGetError(&description);
-                result.diagnostic = "GLFW window creation failed";
-                if (description != nullptr)
-                    result.diagnostic += ": " + std::string(description);
-                else if (code != GLFW_NO_ERROR)
-                    result.diagnostic += " (error " + std::to_string(code) + ")";
+                result.diagnostic = "Failed to attach the GLFW input adapter.";
                 return result;
-            }
-            if (p_interactive)
-            {
-                glfwSetWindowUserPointer(window.get(), p_input_bus);
-                glfwSetKeyCallback(window.get(), input_key_callback);
-                glfwSetMouseButtonCallback(window.get(), input_mouse_button_callback);
-                glfwSetCursorPosCallback(window.get(), input_cursor_position_callback);
-                glfwSetScrollCallback(window.get(), input_scroll_callback);
-                glfwSetWindowFocusCallback(window.get(), input_focus_callback);
             }
 
             Diligent::NativeWindow native_window{};
-            if (!make_native_window(window.get(), native_window))
-            {
-                result.status = RendererStatus::EnvironmentUnavailable;
-                result.diagnostic =
-                    "Failed to get the native window handle for the selected platform.";
-                return result;
-            }
-
-            Diligent::RefCntAutoPtr<Diligent::IRenderDevice> device;
-            Diligent::RefCntAutoPtr<Diligent::IDeviceContext> context;
-            Diligent::RefCntAutoPtr<Diligent::ISwapChain> swap_chain;
-            const char* backend = backend_name(p_options.backend);
-
-            if (p_options.backend == RendererBackend::D3D12)
-            {
 #if defined(_WIN32)
-                auto* factory = Diligent::GetEngineFactoryD3D12();
-                if (factory == nullptr)
-                {
-                    result.status = RendererStatus::EnvironmentUnavailable;
-                    result.diagnostic = "DiligentCore did not provide the D3D12 engine factory.";
-                    return result;
-                }
-
-                Diligent::EngineD3D12CreateInfo engine_info;
-                factory->CreateDeviceAndContextsD3D12(engine_info, &device, &context);
+            native_window.hWnd = window.native_handle().window;
+            const bool native_window_valid = native_window.hWnd != nullptr;
+#elif defined(__linux__)
+            const platform::NativeWindowHandle native_handle = window.native_handle();
+            native_window.WindowId =
+                static_cast<Diligent::Uint32>(native_handle.window);
+            native_window.pDisplay = native_handle.display;
+            const bool native_window_valid =
+                native_window.WindowId != 0 && native_window.pDisplay != nullptr;
 #else
-                result.status = RendererStatus::EnvironmentUnavailable;
-                result.diagnostic = "The D3D12 backend is only available on Windows.";
-                return result;
+            const bool native_window_valid = false;
 #endif
-            }
-            else
-            {
-                auto* factory = Diligent::GetEngineFactoryVk();
-                if (factory == nullptr)
-                {
-                    result.status = RendererStatus::EnvironmentUnavailable;
-                    result.diagnostic = "DiligentCore did not provide the Vulkan engine factory.";
-                    return result;
-                }
-
-                Diligent::EngineVkCreateInfo engine_info;
-                factory->CreateDeviceAndContextsVk(engine_info, &device, &context);
-            }
-
-            if (!device || !context)
+            if (!native_window_valid)
             {
                 result.status = RendererStatus::EnvironmentUnavailable;
-                result.diagnostic = std::string("DiligentCore failed to create the ") + backend +
-                                    " device or immediate context.";
+                result.diagnostic = "Failed to get the native window handle for the selected platform.";
                 return result;
             }
 
-            Diligent::SwapChainDesc swap_chain_desc;
-            swap_chain_desc.Width = p_options.width;
-            swap_chain_desc.Height = p_options.height;
-            if (p_options.backend == RendererBackend::D3D12)
-            {
-#if defined(_WIN32)
-                auto* factory = Diligent::GetEngineFactoryD3D12();
-                factory->CreateSwapChainD3D12(device, context, swap_chain_desc,
-                                              Diligent::FullScreenModeDesc{}, native_window,
-                                              &swap_chain);
-#endif
-            }
-            else
-            {
-                auto* factory = Diligent::GetEngineFactoryVk();
-                factory->CreateSwapChainVk(device, context, swap_chain_desc, native_window,
-                                           &swap_chain);
-            }
-
-            if (!swap_chain)
+            GraphicsDevice graphics_device;
+            if (!graphics_device.initialize(
+                    p_options.backend, native_window, p_options.width,
+                    p_options.height, result.diagnostic))
             {
                 result.status = RendererStatus::EnvironmentUnavailable;
-                result.diagnostic = std::string("DiligentCore failed to create the ") + backend +
-                                    " window swap chain.";
                 return result;
             }
+            auto* device = graphics_device.device();
+            auto* context = graphics_device.context();
+            auto* swap_chain = graphics_device.swap_chain();
 
-            Diligent::RefCntAutoPtr<Diligent::IPipelineState> scene_pipeline;
-            Diligent::RefCntAutoPtr<Diligent::IPipelineState> transparent_pipeline;
-            Diligent::RefCntAutoPtr<Diligent::IPipelineState> shadow_pipeline;
+            SceneRenderer scene_renderer;
+            auto& scene_gpu_resources = scene_renderer.gpu_resources();
             if (p_scene != nullptr)
             {
                 if (swap_chain->GetDepthBufferDSV() == nullptr)
@@ -2346,9 +2380,8 @@ void main(in PSInput Input)
                     result.diagnostic = "The selected swap chain did not provide a depth buffer.";
                     return result;
                 }
-                if (!create_scene_pipeline(device, swap_chain->GetDesc(), scene_pipeline,
-                                           transparent_pipeline, shadow_pipeline,
-                                           result.diagnostic))
+                if (!scene_renderer.initialize(
+                        device, swap_chain->GetDesc(), result.diagnostic))
                 {
                     return result;
                 }
@@ -2357,7 +2390,6 @@ void main(in PSInput Input)
             Diligent::RefCntAutoPtr<Diligent::IBuffer> vertex_buffer;
             Diligent::RefCntAutoPtr<Diligent::IBuffer> index_buffer;
             Diligent::RefCntAutoPtr<Diligent::IBuffer> instance_buffer;
-            SceneGpuResources scene_gpu_resources;
             std::uint64_t ignored_texture_upload_bytes = 0;
             std::vector<RenderBatch> scene_batches;
             std::vector<RenderInstance> scene_instances;
@@ -2388,15 +2420,15 @@ void main(in PSInput Input)
             while (((p_interactive && !p_frame_limited) ||
                     result.frames_rendered < p_options.frame_count ||
                     (resize_requested && !result.resize_observed)) &&
-                   glfwWindowShouldClose(window.get()) == GLFW_FALSE)
+                   !window.should_close())
             {
-                glfwPollEvents();
+                window.poll_events();
                 if (p_interactive)
                 {
                     p_input_bus->dispatch_pending();
                     if (p_input_bus->is_key_down(KeyCode::Escape))
                     {
-                        glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+                        window.request_close();
                         break;
                     }
 
@@ -2411,10 +2443,7 @@ void main(in PSInput Input)
                             p_input_bus->is_mouse_button_down(MouseButton::Right);
                         if (should_capture_cursor != cursor_captured)
                         {
-                            glfwSetInputMode(window.get(), GLFW_CURSOR,
-                                             should_capture_cursor
-                                                 ? GLFW_CURSOR_DISABLED
-                                                 : GLFW_CURSOR_NORMAL);
+                            window.set_cursor_captured(should_capture_cursor);
                             cursor_captured = should_capture_cursor;
                         }
                         if (free_look_controller.update(*camera, *p_input_bus, elapsed))
@@ -2461,7 +2490,7 @@ void main(in PSInput Input)
                     if (p_frame_update != nullptr && *p_frame_update)
                     {
                         if (!(*p_frame_update)(elapsed))
-                            glfwSetWindowShouldClose(window.get(), GLFW_TRUE);
+                            window.request_close();
                         if (p_mutable_scene != nullptr)
                             scene_data_dirty = true;
                     }
@@ -2539,7 +2568,7 @@ void main(in PSInput Input)
                 }
                 int width = 0;
                 int height = 0;
-                glfwGetFramebufferSize(window.get(), &width, &height);
+                window.framebuffer_size(width, height);
                 if (resize_requested && !result.resize_observed &&
                     std::chrono::steady_clock::now() >= resize_deadline)
                 {
@@ -2561,7 +2590,7 @@ void main(in PSInput Input)
                         result.diagnostic = "Timed out waiting for a non-minimized render window.";
                         return result;
                     }
-                    glfwWaitEventsTimeout(0.05);
+                    window.wait_events(0.05);
                     continue;
                 }
                 was_minimized = false;
@@ -2652,8 +2681,9 @@ void main(in PSInput Input)
                             return result;
                         }
                         if (!create_scene_gpu_resources(
-                                device, context, scene_pipeline, transparent_pipeline,
-                                shadow_pipeline, *p_scene,
+                                device, context, scene_renderer.scene_pipeline(),
+                                scene_renderer.transparent_pipeline(),
+                                scene_renderer.shadow_pipeline(), *p_scene,
                                 *prepared.data, shadow_direction.has_value(),
                                 environment_map ? &*environment_map : nullptr,
                                 scene_gpu_resources,
@@ -2700,7 +2730,7 @@ void main(in PSInput Input)
                 if (p_frame_limited && result.frames_rendered >= p_options.frame_count)
                 {
                     if (!result.resize_observed)
-                        glfwWaitEventsTimeout(0.05);
+                        window.wait_events(0.05);
                     continue;
                 }
 
@@ -2730,165 +2760,39 @@ void main(in PSInput Input)
                     }
                 }
 
-                constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
                 Diligent::ITextureView* back_buffer = swap_chain->GetCurrentBackBufferRTV();
                 Diligent::ITextureView* depth_buffer =
                     p_scene == nullptr ? nullptr : swap_chain->GetDepthBufferDSV();
-                std::size_t frame_indexed_draws = 0;
-                std::size_t frame_shadow_indexed_draws = 0;
-                std::size_t frame_instances_submitted = 0;
-                if (p_scene != nullptr && shadow_direction)
-                {
-                    if (scene_shadow_cascades.empty() ||
-                        scene_shadow_cascades.size() > directional_shadow_cascade_count)
-                    {
-                        context->Flush();
-                        result.diagnostic =
-                            "Scene preparation did not produce valid directional shadow cascades.";
-                        return result;
-                    }
-                    Diligent::Viewport shadow_viewport;
-                    shadow_viewport.TopLeftX = 0.0f;
-                    shadow_viewport.TopLeftY = 0.0f;
-                    shadow_viewport.Width =
-                        static_cast<float>(directional_shadow_map_resolution);
-                    shadow_viewport.Height =
-                        static_cast<float>(directional_shadow_map_resolution);
-                    shadow_viewport.MinDepth = 0.0f;
-                    shadow_viewport.MaxDepth = 1.0f;
-                    context->SetViewports(1, &shadow_viewport, 0, 0);
-                    Diligent::IBuffer* shadow_vertex_buffers[] = {vertex_buffer, instance_buffer};
-                    constexpr Diligent::Uint64 shadow_vertex_offsets[] = {0, 0};
-                    context->SetVertexBuffers(
-                        0, 2, shadow_vertex_buffers, shadow_vertex_offsets,
-                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
-                        Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
-                    context->SetIndexBuffer(index_buffer, 0,
-                                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                    context->SetPipelineState(shadow_pipeline);
-                    for (std::size_t cascade_index = 0;
-                         cascade_index < scene_shadow_cascades.size(); ++cascade_index)
-                    {
-                        Diligent::ITextureView* const shadow_dsv =
-                            scene_gpu_resources.shadow_map_dsvs[cascade_index];
-                        if (shadow_dsv == nullptr ||
-                            !update_shadow_constants(
-                                context, scene_gpu_resources.shadow_constants,
-                                scene_shadow_cascades[cascade_index], result.diagnostic))
-                        {
-                            context->Flush();
-                            if (result.diagnostic.empty())
-                                result.diagnostic =
-                                    "Directional shadow cascade has no depth-stencil view.";
-                            return result;
-                        }
-                        context->SetRenderTargets(
-                            0, nullptr, shadow_dsv,
-                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                        context->ClearDepthStencil(
-                            shadow_dsv, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
-                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                        for (const RenderBatch& batch : scene_batches)
-                        {
-                            if (batch.material_index &&
-                                p_scene->materials[*batch.material_index].alpha_mode ==
-                                    assets::CpuMaterial::AlphaMode::Blend)
-                                continue;
-                            const MaterialGpuResources& material =
-                                batch.material_index
-                                    ? scene_gpu_resources.materials[*batch.material_index]
-                                    : scene_gpu_resources.default_material;
-                            context->CommitShaderResources(
-                                material.shadow_binding,
-                                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                            Diligent::DrawIndexedAttribs draw;
-                            draw.NumIndices = batch.index_count;
-                            draw.IndexType = Diligent::VT_UINT32;
-                            draw.NumInstances = batch.instance_count;
-                            draw.FirstIndexLocation = batch.first_index;
-                            draw.BaseVertex = batch.base_vertex;
-                            draw.FirstInstanceLocation = batch.first_instance;
-                            draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
-                            context->DrawIndexed(draw);
-                            ++result.shadow_indexed_draws;
-                            ++frame_shadow_indexed_draws;
-                        }
-                    }
-                }
-                context->SetRenderTargets(1, &back_buffer, depth_buffer,
-                                          Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                context->ClearRenderTarget(back_buffer, clear_color,
-                                           Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                SceneDrawCounts frame_counts;
                 if (p_scene != nullptr)
                 {
-                    context->ClearDepthStencil(depth_buffer, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
-                                               Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                    context->SetViewports(1, nullptr, 0, 0);
-                    Diligent::IBuffer* vertex_buffers[] = {vertex_buffer, instance_buffer};
-                    constexpr Diligent::Uint64 vertex_offsets[] = {0, 0};
-                    context->SetVertexBuffers(0, 2, vertex_buffers, vertex_offsets,
-                                              Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
-                                              Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
-                    context->SetIndexBuffer(index_buffer, 0,
-                                            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                    context->SetPipelineState(scene_pipeline);
-                    for (const RenderBatch& batch : scene_batches)
+                    const SceneDrawFrame draw_frame{
+                        context, *p_scene, vertex_buffer, index_buffer,
+                        instance_buffer, back_buffer, depth_buffer,
+                        scene_batches, scene_shadow_cascades,
+                        scene_transparent_draws, shadow_direction.has_value()};
+                    if (!scene_renderer.draw(
+                            draw_frame, frame_counts, result.diagnostic))
                     {
-                        if (batch.material_index &&
-                            p_scene->materials[*batch.material_index].alpha_mode ==
-                                assets::CpuMaterial::AlphaMode::Blend)
-                            continue;
-                        const MaterialGpuResources& material =
-                            batch.material_index
-                                ? scene_gpu_resources.materials[*batch.material_index]
-                                : scene_gpu_resources.default_material;
-                        context->CommitShaderResources(
-                            material.binding, Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                        Diligent::DrawIndexedAttribs draw;
-                        draw.NumIndices = batch.index_count;
-                        draw.IndexType = Diligent::VT_UINT32;
-                        draw.NumInstances = batch.instance_count;
-                        draw.FirstIndexLocation = batch.first_index;
-                        draw.BaseVertex = batch.base_vertex;
-                        draw.FirstInstanceLocation = batch.first_instance;
-                        draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
-                        context->DrawIndexed(draw);
-                        ++result.indexed_draws;
-                        result.instances_submitted += batch.instance_count;
-                        ++frame_indexed_draws;
-                        frame_instances_submitted += batch.instance_count;
-                    }
-
-                    if (!scene_transparent_draws.empty())
-                    {
-                        context->SetPipelineState(transparent_pipeline);
-                        for (const TransparentRenderDraw& transparent_draw :
-                             scene_transparent_draws)
-                        {
-                            const RenderBatch& batch =
-                                scene_batches[transparent_draw.batch_index];
-                            const MaterialGpuResources& material =
-                                scene_gpu_resources.materials[*batch.material_index];
-                            context->CommitShaderResources(
-                                material.transparent_binding,
-                                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
-                            Diligent::DrawIndexedAttribs draw;
-                            draw.NumIndices = batch.index_count;
-                            draw.IndexType = Diligent::VT_UINT32;
-                            draw.NumInstances = 1;
-                            draw.FirstIndexLocation = batch.first_index;
-                            draw.BaseVertex = batch.base_vertex;
-                            draw.FirstInstanceLocation = transparent_draw.instance_index;
-                            draw.Flags = Diligent::DRAW_FLAG_VERIFY_ALL;
-                            context->DrawIndexed(draw);
-                            ++result.indexed_draws;
-                            ++result.transparent_indexed_draws;
-                            ++frame_indexed_draws;
-                            ++result.instances_submitted;
-                            ++frame_instances_submitted;
-                        }
+                        context->Flush();
+                        return result;
                     }
                 }
+                else
+                {
+                    constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
+                    context->SetRenderTargets(
+                        1, &back_buffer, nullptr,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    context->ClearRenderTarget(
+                        back_buffer, clear_color,
+                        Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                }
+                result.indexed_draws += frame_counts.indexed_draws;
+                result.transparent_indexed_draws +=
+                    frame_counts.transparent_indexed_draws;
+                result.shadow_indexed_draws += frame_counts.shadow_indexed_draws;
+                result.instances_submitted += frame_counts.instances_submitted;
                 if (benchmark_frame)
                 {
                     const auto submission_end = std::chrono::steady_clock::now();
@@ -2898,10 +2802,11 @@ void main(in PSInput Input)
                                 submission_end - submission_start)
                                 .count());
                     ++result.benchmark->frames_measured;
-                    result.benchmark->indexed_draws += frame_indexed_draws;
+                    result.benchmark->indexed_draws += frame_counts.indexed_draws;
                     result.benchmark->shadow_indexed_draws +=
-                        frame_shadow_indexed_draws;
-                    result.benchmark->instances_submitted += frame_instances_submitted;
+                        frame_counts.shadow_indexed_draws;
+                    result.benchmark->instances_submitted +=
+                        frame_counts.instances_submitted;
                     result.benchmark->instance_upload_bytes +=
                         scene_instances.size() * sizeof(RenderInstance);
                 }
@@ -2925,8 +2830,9 @@ void main(in PSInput Input)
                 if (p_options.resize_probe && !resize_requested &&
                     result.frames_rendered == p_options.resize_probe->after_frame)
                 {
-                    glfwSetWindowSize(window.get(), static_cast<int>(p_options.resize_probe->width),
-                                      static_cast<int>(p_options.resize_probe->height));
+                    window.set_size(
+                        p_options.resize_probe->width,
+                        p_options.resize_probe->height);
                     resize_requested = true;
                     resize_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                 }

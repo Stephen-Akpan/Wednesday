@@ -73,10 +73,15 @@ if(WEDNESDAY_BUILD_RENDERER)
         "${CMAKE_CURRENT_BINARY_DIR}/glfw"
         EXCLUDE_FROM_ALL)
 
-    add_library(wednesday_renderer src/rendering/Renderer.cpp)
+    add_library(wednesday_renderer
+        src/platform/GlfwInputAdapter.cpp
+        src/platform/GlfwWindow.cpp
+        src/rendering/GraphicsDevice.cpp
+        src/rendering/Renderer.cpp)
     target_include_directories(wednesday_renderer
         PUBLIC include
         PRIVATE
+            src
             "${WEDNESDAY_DILIGENT_VENDOR}/DiligentCore"
             "${WEDNESDAY_STB_INCLUDE}")
     target_compile_features(wednesday_renderer PUBLIC cxx_std_20)
