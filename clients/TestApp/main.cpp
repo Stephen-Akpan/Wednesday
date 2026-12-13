@@ -835,7 +835,8 @@ namespace
                      "[--capture-shadow directory] [--verify-shadow-output | "
                      "--verify-alpha-output | --verify-normal-output | "
                      "--verify-sponza-output]\n"
-                  << "Default scene: Sponza. Hold right mouse to look; WASD moves, Space/Control "
+                  << "Default scene: local Sponza when available, otherwise the bundled triangle. "
+                     "Hold right mouse to look; WASD moves, Space/Control "
                      "move vertically, Shift moves faster, Escape closes. "
                      "--shadow-test uses a cube over a floor. "
                      "--environment-map loads a Radiance HDR equirectangular image for reflections. "
@@ -864,10 +865,16 @@ int main(int argc, char** argv)
 
     try
     {
+        const std::filesystem::path fixture_directory =
+            std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
+            "tests" / "fixtures";
+        const std::filesystem::path sponza_path =
+            fixture_directory / "sponza.glb";
         const std::filesystem::path scene_path =
             options.scene_path.empty() && !options.shadow_test_scene
-            ? std::filesystem::path(WEDNESDAY_SOURCE_DIR) /
-                  "tests" / "fixtures" / "sponza.glb"
+            ? (std::filesystem::exists(sponza_path)
+                   ? sponza_path
+                   : fixture_directory / "static_triangle.gltf")
             : options.scene_path;
         if (options.shadow_test_scene)
         {

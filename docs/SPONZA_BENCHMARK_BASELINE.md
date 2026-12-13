@@ -2,11 +2,11 @@
 
 ## Method
 
-Run the Release renderer with the repository Sponza GLB, 20 warm-up frames,
-100 measured frames, one worker, and the default 1280 x 720 window:
+Run the Release renderer with a locally supplied Sponza GLB, 20 warm-up
+frames, 100 measured frames, one worker, and the default 1280 x 720 window:
 
 ```powershell
-.\build\Release\wednesday.exe render `
+C:\wednesday-render-build\Release\wednesday.exe render `
   .\tests\fixtures\sponza.glb `
   --backend d3d12 --frames 120 --workers 1 `
   --benchmark --warmup-frames 20
@@ -15,7 +15,9 @@ Run the Release renderer with the repository Sponza GLB, 20 warm-up frames,
 Replace `d3d12` with `vulkan` for the second backend. CPU submission timing
 starts before scene submission and ends before `Present`; it therefore excludes
 VSync waiting. Geometry, texture, and instance payloads describe CPU data passed
-to Diligent rather than driver staging or GPU residency.
+to Diligent rather than driver staging or GPU residency. The Sponza asset is
+not distributed in this repository; use only a copy whose license permits your
+use.
 
 ## Recorded environment
 

@@ -253,9 +253,15 @@ if(BUILD_TESTING)
         set(
             WEDNESDAY_RENDER_TEST_ENVIRONMENT
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/studio_small_09_2k.hdr")
-        if(NOT EXISTS "${WEDNESDAY_RENDER_TEST_SCENE}")
-            message(FATAL_ERROR
-                "The Sponza render-test scene is missing: ${WEDNESDAY_RENDER_TEST_SCENE}")
+        set(
+            WEDNESDAY_NORMAL_MAP_TEST_SCENE
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cube_-_normal_map_test.glb")
+        if(EXISTS "${WEDNESDAY_RENDER_TEST_SCENE}")
+            set(WEDNESDAY_HAS_SPONZA_TEST_SCENE TRUE)
+        else()
+            set(WEDNESDAY_HAS_SPONZA_TEST_SCENE FALSE)
+            message(STATUS
+                "Sponza asset not present; Sponza-based graphics tests will not be registered.")
         endif()
 
         set(wednesday_graphics_backends vulkan)
@@ -263,66 +269,68 @@ if(BUILD_TESTING)
             list(PREPEND wednesday_graphics_backends d3d12)
         endif()
         foreach(backend IN LISTS wednesday_graphics_backends)
-            add_test(
-                NAME wednesday-render-${backend}-integration
-                COMMAND wednesday render
-                    "${WEDNESDAY_RENDER_TEST_SCENE}"
-                    --backend ${backend}
-                    --frames 5
-                    --workers 1
-                    --resize-after 2
-                    --resize-to 900x600)
-            set_tests_properties(
-                wednesday-render-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;${backend}"
-                    PASS_REGULAR_EXPRESSION "Indexed draws: 125"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
-            add_test(
-                NAME wednesday-benchmark-${backend}-integration
-                COMMAND wednesday render
-                    "${WEDNESDAY_RENDER_TEST_SCENE}"
-                    --backend ${backend}
-                    --frames 20
-                    --workers 1
-                    --benchmark
-                    --warmup-frames 5)
-            set_tests_properties(
-                wednesday-benchmark-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;benchmark;${backend}"
-                    PASS_REGULAR_EXPRESSION
-                        "Benchmark frames: 15[\r\n]+Benchmark batches: 25[\r\n]+Benchmark indexed draws: 375[\r\n]+Benchmark shadow indexed draws: 0[\r\n]+Benchmark instances submitted: 375[\r\n]+Scene preparation: [0-9]+ us[\r\n]+CPU submission: [0-9]+ us total, [0-9]+\\.[0-9]+ us/frame average \\(excludes Present\\)[\r\n]+Geometry upload payload: 9307076 bytes[\r\n]+Texture upload payload: 285212744 bytes[\r\n]+Instance upload payload: 61500 bytes"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
-            add_test(
-                NAME wednesday-sandbox-${backend}-integration
-                COMMAND wednesday_renderer_sandbox
-                    "${WEDNESDAY_RENDER_TEST_SCENE}"
-                    --backend ${backend}
-                    --workers 1
-                    --frames 5)
-            set_tests_properties(
-                wednesday-sandbox-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Indexed draws: 125"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
-            add_test(
-                NAME wednesday-test-app-${backend}-integration
-                COMMAND TestApp
-                    --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
-                    --backend ${backend}
-                    --frames 5)
-            set_tests_properties(
-                wednesday-test-app-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;client;${backend}"
-                    PASS_REGULAR_EXPRESSION "Shadow indexed draws: 375"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
+            if(WEDNESDAY_HAS_SPONZA_TEST_SCENE)
+                add_test(
+                    NAME wednesday-render-${backend}-integration
+                    COMMAND wednesday render
+                        "${WEDNESDAY_RENDER_TEST_SCENE}"
+                        --backend ${backend}
+                        --frames 5
+                        --workers 1
+                        --resize-after 2
+                        --resize-to 900x600)
+                set_tests_properties(
+                    wednesday-render-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;${backend}"
+                        PASS_REGULAR_EXPRESSION "Indexed draws: 125"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+                add_test(
+                    NAME wednesday-benchmark-${backend}-integration
+                    COMMAND wednesday render
+                        "${WEDNESDAY_RENDER_TEST_SCENE}"
+                        --backend ${backend}
+                        --frames 20
+                        --workers 1
+                        --benchmark
+                        --warmup-frames 5)
+                set_tests_properties(
+                    wednesday-benchmark-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;benchmark;${backend}"
+                        PASS_REGULAR_EXPRESSION
+                            "Benchmark frames: 15[\r\n]+Benchmark batches: 25[\r\n]+Benchmark indexed draws: 375[\r\n]+Benchmark shadow indexed draws: 0[\r\n]+Benchmark instances submitted: 375[\r\n]+Scene preparation: [0-9]+ us[\r\n]+CPU submission: [0-9]+ us total, [0-9]+\\.[0-9]+ us/frame average \\(excludes Present\\)[\r\n]+Geometry upload payload: 9307076 bytes[\r\n]+Texture upload payload: 285212744 bytes[\r\n]+Instance upload payload: 61500 bytes"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+                add_test(
+                    NAME wednesday-sandbox-${backend}-integration
+                    COMMAND wednesday_renderer_sandbox
+                        "${WEDNESDAY_RENDER_TEST_SCENE}"
+                        --backend ${backend}
+                        --workers 1
+                        --frames 5)
+                set_tests_properties(
+                    wednesday-sandbox-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;client;${backend}"
+                        PASS_REGULAR_EXPRESSION "Indexed draws: 125"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+                add_test(
+                    NAME wednesday-test-app-${backend}-integration
+                    COMMAND TestApp
+                        --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
+                        --backend ${backend}
+                        --frames 5)
+                set_tests_properties(
+                    wednesday-test-app-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;client;${backend}"
+                        PASS_REGULAR_EXPRESSION "Shadow indexed draws: 375"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+            endif()
             add_test(
                 NAME wednesday-runtime-${backend}-integration
                 COMMAND Wednesday_Runtime
@@ -351,36 +359,40 @@ if(BUILD_TESTING)
                     PASS_REGULAR_EXPRESSION "Alpha blend output checks passed"
                     SKIP_RETURN_CODE 77
                     TIMEOUT 90)
-            add_test(
-                NAME wednesday-test-app-normal-map-${backend}-integration
-                COMMAND TestApp
-                    --scene "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cube_-_normal_map_test.glb"
-                    --backend ${backend}
-                    --frames 2
-                    --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/normal-map-${backend}"
-                    --verify-normal-output)
-            set_tests_properties(
-                wednesday-test-app-normal-map-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;client;normal-map;${backend}"
-                    PASS_REGULAR_EXPRESSION "Normal-map output checks passed"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
-            add_test(
-                NAME wednesday-test-app-sponza-${backend}-integration
-                COMMAND TestApp
-                    --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
-                    --backend ${backend}
-                    --frames 2
-                    --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/sponza-${backend}"
-                    --verify-sponza-output)
-            set_tests_properties(
-                wednesday-test-app-sponza-${backend}-integration
-                PROPERTIES
-                    LABELS "graphics;integration;client;sponza;${backend}"
-                    PASS_REGULAR_EXPRESSION "Sponza output checks passed"
-                    SKIP_RETURN_CODE 77
-                    TIMEOUT 90)
+            if(EXISTS "${WEDNESDAY_NORMAL_MAP_TEST_SCENE}")
+                add_test(
+                    NAME wednesday-test-app-normal-map-${backend}-integration
+                    COMMAND TestApp
+                        --scene "${WEDNESDAY_NORMAL_MAP_TEST_SCENE}"
+                        --backend ${backend}
+                        --frames 2
+                        --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/normal-map-${backend}"
+                        --verify-normal-output)
+                set_tests_properties(
+                    wednesday-test-app-normal-map-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;client;normal-map;${backend}"
+                        PASS_REGULAR_EXPRESSION "Normal-map output checks passed"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+            endif()
+            if(WEDNESDAY_HAS_SPONZA_TEST_SCENE)
+                add_test(
+                    NAME wednesday-test-app-sponza-${backend}-integration
+                    COMMAND TestApp
+                        --scene "${WEDNESDAY_RENDER_TEST_SCENE}"
+                        --backend ${backend}
+                        --frames 2
+                        --capture-shadow "${CMAKE_CURRENT_BINARY_DIR}/sponza-${backend}"
+                        --verify-sponza-output)
+                set_tests_properties(
+                    wednesday-test-app-sponza-${backend}-integration
+                    PROPERTIES
+                        LABELS "graphics;integration;client;sponza;${backend}"
+                        PASS_REGULAR_EXPRESSION "Sponza output checks passed"
+                        SKIP_RETURN_CODE 77
+                        TIMEOUT 90)
+            endif()
             add_test(
                 NAME wednesday-test-app-shadow-fixture-${backend}-integration
                 COMMAND TestApp

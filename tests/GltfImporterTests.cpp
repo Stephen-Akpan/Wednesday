@@ -200,7 +200,7 @@ namespace Wesd::tests
             workers.shutdown();
         }
 
-        void imports_normal_texture_material(const TestOptions&)
+        void imports_third_party_normal_texture_material(const TestOptions&)
         {
             std::ostringstream log_output;
             Logger logger(log_output);
@@ -220,21 +220,33 @@ namespace Wesd::tests
                 { return p_material.normal_image.has_value(); });
             require(material != scene->materials.end() && material->normal_image == 0 &&
                         std::abs(material->normal_scale - 1.0f) < 0.0001f,
-                    "downloaded cube normal texture reference or scale was not imported");
+                    "third-party cube normal texture reference or scale was not imported");
             require(material->normal_sampler.mag_filter ==
                         assets::CpuTextureFilter::Linear &&
                         material->normal_sampler.wrap_s ==
                             assets::CpuTextureAddressMode::Repeat &&
                         scene->images[*material->normal_image].channels >= 3,
-                    "downloaded cube normal texture sampler or RGB image was not imported");
+                    "third-party cube normal texture sampler or RGB image was not imported");
             require(!scene->meshes.empty() && scene->meshes[0].vertices.size() == 328 &&
                         scene->meshes[0].indices.size() == 612,
-                    "downloaded normal-map cube geometry was not imported");
+                    "third-party normal-map cube geometry was not imported");
             require(std::none_of(
                         scene->warnings.begin(), scene->warnings.end(),
                         [](const std::string& p_warning)
                         { return p_warning.find("normal") != std::string::npos; }),
-                    "downloaded cube normal texture was reported as unsupported");
+                    "third-party cube normal texture was reported as unsupported");
+
+            pipeline.shutdown();
+            workers.shutdown();
+        }
+
+        void imports_generated_normal_texture_material(const TestOptions&)
+        {
+            std::ostringstream log_output;
+            Logger logger(log_output);
+            WorkerPool workers(2, 8, logger);
+            auto importer = std::make_shared<assets::GltfStaticSceneImporter>();
+            assets::AssetPipeline pipeline(workers, importer, 1);
 
             const auto generated_handle =
                 import_fixture(pipeline, fixture_path("normal_map.gltf"));
@@ -301,10 +313,18 @@ namespace Wesd::tests
             imports_glb_and_external_buffer_assets });
         r_tests.push_back({ "importer", "material-compatible-primitives",
             imports_and_batches_compatible_primitives });
-        r_tests.push_back({ "importer", "katana-metallic-roughness",
-            imports_katana_metallic_roughness_assets });
-        r_tests.push_back({ "importer", "normal-texture-material",
-            imports_normal_texture_material });
+        if (std::filesystem::exists(fixture_path("katana.glb")))
+        {
+            r_tests.push_back({ "importer", "katana-metallic-roughness",
+                imports_katana_metallic_roughness_assets });
+        }
+        r_tests.push_back({ "importer", "normal-texture-generated",
+            imports_generated_normal_texture_material });
+        if (std::filesystem::exists(fixture_path("cube_-_normal_map_test.glb")))
+        {
+            r_tests.push_back({ "importer", "normal-texture-third-party",
+                imports_third_party_normal_texture_material });
+        }
         r_tests.push_back({ "importer", "unsupported-and-malformed",
             importer_reports_unsupported_formats_and_malformed_assets });
     }

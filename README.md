@@ -78,6 +78,15 @@ ctest --test-dir C:\wednesday-build -C Debug --output-on-failure
 The build directory is outside the source tree to keep generated Windows
 paths short. To build Release, replace `Debug` with `Release`.
 
+### Optional third-party model fixtures
+
+Third-party 3D models are not distributed in this repository. To run the
+asset-specific Sponza, Katana, or normal-map examples, supply files under their expected names in `tests/fixtures`:
+`sponza.glb`, `katana.glb`, and `cube_-_normal_map_test.glb`. Model-backed
+tests are registered only when their corresponding local asset exists. The
+small Wednesday-authored glTF fixtures remain in the repository for repeatable
+headless tests. 
+
 ### CLI
 
 ```powershell
@@ -102,7 +111,8 @@ ctest --test-dir C:\wednesday-render-build -C Debug -L graphics --output-on-fail
 
 The graphics tests need a usable display and compatible GPU/driver. An
 unavailable graphics environment is reported as a CTest skip; renderer or
-asset failures remain failures.
+asset failures remain failures. Scene-specific Sponza and third-party normal
+map tests are only registered when their optional local models are present.
 
 Run the interactive sandbox with a glTF or GLB scene:
 
@@ -111,40 +121,48 @@ C:\wednesday-render-build\Debug\wednesday_renderer_sandbox.exe `
   .\tests\fixtures\sponza.glb --backend d3d12 --workers auto
 ```
 
-Use `--backend vulkan` to select Vulkan, or `--frames 30` for a bounded run.
-Arrow keys orbit the view, `-` and `=` zoom, and Escape closes the window.
-GLFW events are translated into the engine input API before the controls read
-input state.
+The Sponza file must be supplied locally. Use `--backend vulkan` to select
+Vulkan, or `--frames 30` for a bounded run. Arrow keys orbit the view, `-` and
+`=` zoom, and Escape closes the window. GLFW events are translated into the
+engine input API before the controls read input state.
 
-Build and run the `TestApp` target to inspect Sponza from its main corridor with
-a free-look camera, directional lights, and shadows:
+Build and run the `TestApp` target with a locally supplied scene. For example,
+to inspect Sponza from its main corridor with a free-look camera, directional
+lights, and shadows:
 
 ```powershell
-C:\wednesday-render-build\Debug\TestApp.exe --backend d3d12
+C:\wednesday-render-build\Debug\TestApp.exe `
+  --scene .\tests\fixtures\sponza.glb --backend d3d12
 ```
 
-Use `--scene .\tests\fixtures\katana.glb` to select Katana, `--backend vulkan`
-to select Vulkan, or `--frames 30` for a bounded run. Hold the right mouse
-button to look; WASD moves, Space/Control move vertically, Shift moves faster,
-and Escape closes. Use `--shadow-test` for a procedural cube-over-floor scene
-that isolates directional shadow artifacts. GPU integration tests continue to
-cover Sponza as well. To save a depth visualization and the corresponding final
-frame, pass `--capture-shadow <directory>`; this writes `shadow-map.bmp` and
-`final-render.bmp` after the first rendered frame. With `--shadow-test`, add
-`--verify-shadow-output` to assert broad depth-map coverage, visible floor and
-cube materials, and a compact shadow in the captured pixels.
+If no scene is provided, TestApp uses local Sponza when available and otherwise
+falls back to the bundled triangle. Use a licensed local `katana.glb` with
+`--scene` to select Katana, `--backend vulkan` to
+select Vulkan, or `--frames 30` for a bounded run. Hold the right mouse button
+to look; WASD moves, Space/Control move vertically, Shift moves faster, and
+Escape closes. Use `--shadow-test` for a procedural cube-over-floor scene that
+isolates directional shadow artifacts. To save a depth visualization and the
+corresponding final frame, pass `--capture-shadow <directory>`; this writes
+`shadow-map.bmp` and `final-render.bmp` after the first rendered frame. With
+`--shadow-test`, add `--verify-shadow-output` to assert broad depth-map
+coverage, visible floor and cube materials, and a compact shadow in the
+captured pixels.
 To test alpha blending, run
 `TestApp --scene .\tests\fixtures\alpha_blend.gltf --capture-shadow .\build\alpha-capture --verify-alpha-output`.
 To check normal-map lighting, run
 `TestApp --scene .\tests\fixtures\cube_-_normal_map_test.glb --capture-shadow .\build\normal-map-capture --verify-normal-output`.
-The cube fixture is “Cube - Normal map test” by MrTomas, licensed CC BY 4.0:
-https://sketchfab.com/3d-models/cube-normal-map-test-3c0b79b9e3b5433991d5074a6a80241c.
-Perspective views render three stabilized shadow cascades; orthographic views
-use a scene-fitted single map. Alpha-blended materials are sorted
-back-to-front, do not write depth, and do not cast shadows.
+The normal-map cube is an optional third-party fixture by
+[MrTomas](https://sketchfab.com/MrTomas), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); obtain and attribute
+it according to those terms. Perspective views render three stabilized
+cascades; orthographic views use a scene-fitted single map. Alpha-blended
+materials are sorted back-to-front, do not write depth, and do not cast
+shadows.
 Pass `--environment-map .\tests\fixtures\studio_small_09_2k.hdr` to enable
 HDR environment reflections; when combined with `--shadow-test`, the cube is
-made metallic to make the reflections easier to inspect.
+made metallic to make reflections easier to inspect. The
+[Studio Small 09 HDRI](https://polyhaven.com/a/studio_small_09) is by Poly Haven
+and released under [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 `TestApp` derives from `Wesd::Project` and implements the same
 `initialise`/`process`/`finalise` lifecycle shape as legacy clients. The
 interactive renderer invokes `process` every frame; `--frames` is optional and
@@ -171,6 +189,7 @@ C:\wednesday-render-build\Debug\wednesday.exe render `
   --benchmark --warmup-frames 20
 ```
 
+This example requires a locally supplied Sponza model.
 The frame count includes warm-up frames. Benchmark CPU submission time excludes
 `Present` (and therefore VSync waiting); upload payloads report scene geometry,
 texture, and measured per-frame instance data, not driver staging overhead.
@@ -190,9 +209,12 @@ files, owns world lifecycle, and feeds immutable world snapshots to the
 renderer. Dynamic GPU topology, physics, audio, scripting, and editor features
 are outside the current scope.
 
-The Windows x64 Debug and Release configurations build with MSVC. Each
-configuration passes the complete 31-test CTest suite, including bounded
-D3D12 and Vulkan rendering, runtime loading, material, shadow, and environment
-checks. The [Sponza benchmark record](docs/SPONZA_BENCHMARK_BASELINE.md)
+The Windows x64 Debug and Release configurations build with MSVC. The test
+suite covers the headless core and optional D3D12/Vulkan runtime, material,
+shadow, and environment checks. Asset-specific render tests depend on local
+third-party models. The [Sponza benchmark record](docs/SPONZA_BENCHMARK_BASELINE.md)
 documents its hardware, methodology, draw counts, and timing results; those
 timings are environment-specific and are not performance guarantees.
+
+For the next hands-on renderer work, see the
+[profiling and performance metrics development guide](docs/RENDERER_PROFILING_GUIDE.md).

@@ -10,3 +10,9 @@
 *.ilk
 *.obj
 *.o
+/tests/fixtures/bird.glb
+/tests/fixtures/cube_-_normal_map_test.glb
+/tests/fixtures/katana.glb
+/tests/fixtures/sponza.glb
+/docs/sponza scene with cascaded shadows.png
+/tests/fixtures/Screenshot 2026-12-12 134135.png
