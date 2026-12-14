@@ -28,6 +28,9 @@ namespace Wesd::rendering
         const assets::CpuStaticScene* scene = nullptr;
         Diligent::ITextureView* back_buffer = nullptr;
         Diligent::ITextureView* depth_buffer = nullptr;
+        Diligent::ITextureView* shadow_map_srv = nullptr;
+        std::array<Diligent::ITextureView*,
+                   directional_shadow_cascade_count> shadow_map_dsvs{};
         const std::vector<RenderBatch>* batches = nullptr;
         const std::vector<RenderShadowCascade>* shadow_cascades = nullptr;
         const std::vector<TransparentRenderDraw>* transparent_draws = nullptr;
@@ -70,7 +73,6 @@ namespace Wesd::rendering
             const RenderView& p_view,
             const Camera* p_camera,
             std::optional<math::Vector3> p_shadow_direction,
-            bool p_shadows_enabled,
             const std::optional<std::filesystem::path>& p_environment_map_path,
             SceneRendererStats& r_stats,
             std::string& r_diagnostic);
@@ -95,6 +97,7 @@ namespace Wesd::rendering
             std::string& r_diagnostic);
         bool capture_frame(
             GraphicsDevice& r_device,
+            const FrameCoordinator& p_frame_coordinator,
             const std::filesystem::path& p_directory,
             std::string& r_diagnostic);
         std::size_t batch_count() const noexcept { return m_batches.size(); }
@@ -135,5 +138,6 @@ namespace Wesd::rendering
         std::vector<RenderInstance> m_instances;
         std::vector<RenderShadowCascade> m_shadow_cascades;
         std::vector<TransparentRenderDraw> m_transparent_draws;
+        FrameResourceHandle m_last_shadow_map;
     };
 } // namespace Wesd::rendering

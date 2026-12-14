@@ -6,7 +6,6 @@
 #include "GraphicsDevice.hpp"
 #include "FrameCoordinator.hpp"
 #include "SceneRenderer.hpp"
-#include "WindowSession.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -21,37 +20,43 @@ namespace Wesd::rendering
 {
     namespace
     {
+        bool same_view(const RenderView& p_left, const RenderView& p_right)
+        {
+            return p_left.yaw_radians == p_right.yaw_radians &&
+                p_left.pitch_radians == p_right.pitch_radians &&
+                p_left.orthographic_scale == p_right.orthographic_scale;
+        }
+
+        bool same_camera(
+            const std::optional<Camera>& p_left,
+            const std::optional<Camera>& p_right)
+        {
+            if (p_left.has_value() != p_right.has_value())
+                return false;
+            if (!p_left)
+                return true;
+            return p_left->position() == p_right->position() &&
+                p_left->yaw_radians() == p_right->yaw_radians() &&
+                p_left->pitch_radians() == p_right->pitch_radians() &&
+                p_left->vertical_fov_radians() ==
+                    p_right->vertical_fov_radians() &&
+                p_left->near_clip() == p_right->near_clip() &&
+                p_left->far_clip() == p_right->far_clip();
+        }
+
+        bool same_optional_vector(
+            const std::optional<math::Vector3>& p_left,
+            const std::optional<math::Vector3>& p_right)
+        {
+            return p_left.has_value() == p_right.has_value() &&
+                (!p_left || *p_left == *p_right);
+        }
     } // namespace
 
     class RenderingManager::Impl final
     {
     public:
         void enable_test_metrics() { m_test_metrics_enabled = true; }
-
-        void set_cursor_captured(bool p_captured)
-        {
-            if (m_window_session)
-                m_window_session->set_cursor_captured(p_captured);
-        }
-
-        bool test_set_window_size(std::uint32_t p_width, std::uint32_t p_height)
-        {
-            if (!m_window_session)
-                return false;
-            m_window_session->set_size(p_width, p_height);
-            return true;
-        }
-
-        bool test_window_should_close() const
-        {
-            return !m_window_session || m_window_session->should_close();
-        }
-
-        void test_wait_events(double p_timeout_seconds) const
-        {
-            if (m_window_session)
-                m_window_session->wait_events(p_timeout_seconds);
-        }
 
         bool test_swap_chain_size(
             std::uint32_t& r_width, std::uint32_t& r_height) const
@@ -89,7 +94,9 @@ namespace Wesd::rendering
 
         RendererResult initialize(
             const RenderFrameSnapshot& p_initial_snapshot,
-            InputBus& p_input_bus,
+            const platform::NativeWindowHandle& p_window,
+            std::uint32_t p_width,
+            std::uint32_t p_height,
             const InteractiveSceneOptions& p_options)
         {
             if (m_active)
@@ -98,7 +105,7 @@ namespace Wesd::rendering
                 result.diagnostic = "RenderingManager is already initialized.";
                 return result;
             }
-            if (m_window_session || m_graphics_device || m_scene_renderer)
+            if (m_graphics_device || m_scene_renderer)
                 (void)shutdown();
 
             m_result = {};
@@ -107,12 +114,12 @@ namespace Wesd::rendering
             m_test_geometry_upload_bytes = 0;
             m_test_texture_upload_bytes = 0;
             m_options = p_options;
-            if (p_options.width == 0 || p_options.height == 0 ||
-                p_options.width > static_cast<std::uint32_t>(INT_MAX) ||
-                p_options.height > static_cast<std::uint32_t>(INT_MAX))
+            if (p_width == 0 || p_height == 0 ||
+                p_width > static_cast<std::uint32_t>(INT_MAX) ||
+                p_height > static_cast<std::uint32_t>(INT_MAX))
             {
                 m_result.diagnostic =
-                    "Window dimensions must be positive and fit the window API.";
+                    "Render dimensions must be positive and fit the graphics API.";
                 return m_result;
             }
             if (p_options.backend != RendererBackend::D3D12 &&
@@ -173,19 +180,10 @@ namespace Wesd::rendering
                 "The GLFW native-window adapter is not supported on this platform.";
             return m_result;
 #else
-            m_window_session = std::make_unique<WindowSession>();
-            if (!m_window_session->initialize(
-                    p_options.width, p_options.height, p_options.window_title,
-                    p_input_bus, m_result.diagnostic))
-            {
-                m_result.status = RendererStatus::EnvironmentUnavailable;
-                return m_result;
-            }
-
             m_graphics_device = std::make_unique<GraphicsDevice>();
             if (!m_graphics_device->initialize(
-                    p_options.backend, m_window_session->native_handle(), p_options.width,
-                    p_options.height, m_result.diagnostic))
+                    p_options.backend, p_window, p_width,
+                    p_height, m_result.diagnostic))
             {
                 m_result.status = RendererStatus::EnvironmentUnavailable;
                 return m_result;
@@ -196,25 +194,15 @@ namespace Wesd::rendering
                 return m_result;
             m_frame_coordinator = std::make_unique<FrameCoordinator>();
 
-            int width = 0;
-            int height = 0;
-            m_window_session->framebuffer_size(width, height);
-            if (width <= 0 || height <= 0)
-            {
-                width = static_cast<int>(p_options.width);
-                height = static_cast<int>(p_options.height);
-            }
-            if (!m_graphics_device->resize(
-                    static_cast<std::uint32_t>(width),
-                    static_cast<std::uint32_t>(height), m_result.diagnostic))
+            if (!m_graphics_device->resize(p_width, p_height, m_result.diagnostic))
                 return m_result;
 
-            m_prepared_width = static_cast<std::uint32_t>(width);
-            m_prepared_height = static_cast<std::uint32_t>(height);
+            m_prepared_width = p_width;
+            m_prepared_height = p_height;
             if (m_has_scene)
             {
                 const float aspect_ratio =
-                    static_cast<float>(width) / static_cast<float>(height);
+                    static_cast<float>(p_width) / static_cast<float>(p_height);
                 const auto preparation_start = m_test_metrics_enabled
                     ? std::chrono::steady_clock::now()
                     : std::chrono::steady_clock::time_point{};
@@ -222,7 +210,6 @@ namespace Wesd::rendering
                 if (!m_scene_renderer->initialize_scene(
                         *m_graphics_device, m_scene, aspect_ratio, m_view,
                         m_camera ? &*m_camera : nullptr, m_shadow_direction,
-                        m_shadow_direction.has_value(),
                         p_options.environment_map_path, scene_stats,
                         m_result.diagnostic))
                     return m_result;
@@ -236,34 +223,19 @@ namespace Wesd::rendering
                 m_result.warnings = std::move(scene_stats.warnings);
             }
             m_scene_data_dirty = false;
+            m_prepared_view = m_view;
+            m_prepared_camera = m_camera;
+            m_prepared_shadow_direction = m_shadow_direction;
             m_active = true;
             m_result.status = RendererStatus::Succeeded;
             return m_result;
 #endif
         }
 
-        RendererFrameBeginResult begin_frame()
-        {
-            RendererFrameBeginResult result;
-            if (!m_active)
-            {
-                result.diagnostic =
-                    "RenderingManager must be initialized before beginning a frame.";
-                return result;
-            }
-            if (!m_window_session->begin_frame())
-            {
-                result.status = RendererStatus::Succeeded;
-                result.should_render = false;
-                return result;
-            }
-
-            result.status = RendererStatus::Succeeded;
-            result.should_render = true;
-            return result;
-        }
-
-        RendererResult render_frame(const RenderFrameSnapshot& p_snapshot)
+        RendererResult render_frame(
+            const RenderFrameSnapshot& p_snapshot,
+            std::uint32_t p_framebuffer_width,
+            std::uint32_t p_framebuffer_height)
         {
             if (!m_active)
             {
@@ -272,6 +244,12 @@ namespace Wesd::rendering
                     "RenderingManager must be initialized before rendering a frame.";
                 return m_result;
             }
+            if (p_framebuffer_width == 0 || p_framebuffer_height == 0)
+                return m_result;
+            if (p_framebuffer_width > static_cast<std::uint32_t>(INT_MAX) ||
+                p_framebuffer_height > static_cast<std::uint32_t>(INT_MAX))
+                return fail_frame(
+                    "Framebuffer dimensions exceed the supported graphics API limits.");
 
             const auto& initial_meshes = m_initial_snapshot->static_meshes();
             const auto& current_meshes = p_snapshot.static_meshes();
@@ -289,34 +267,36 @@ namespace Wesd::rendering
                 update_static_scene_transforms(p_snapshot, m_scene);
             if (!update.succeeded())
                 return fail_frame(update.diagnostic);
-            m_scene_data_dirty = true;
             m_camera = p_snapshot.active_camera();
             if (!m_camera)
                 m_camera = m_options.camera;
             m_view = p_snapshot.view();
             m_directional_lights = p_snapshot.directional_lights();
             update_shadow_direction();
+            m_scene_data_dirty = update.changed ||
+                !same_camera(m_prepared_camera, m_camera) ||
+                (!m_camera && !same_view(m_prepared_view, m_view)) ||
+                !same_optional_vector(
+                    m_prepared_shadow_direction, m_shadow_direction);
             if (m_options.shadow_capture_directory && !m_shadow_direction)
                 return fail_frame(
                     "Shadow capture requires a scene and a shadow-casting directional light.");
 
-            int width = 0;
-            int height = 0;
-            m_window_session->framebuffer_size(width, height);
-            if (width <= 0 || height <= 0)
-                return m_result;
-
+            if (m_prepared_width != p_framebuffer_width ||
+                m_prepared_height != p_framebuffer_height)
+                m_frame_coordinator->on_resize();
             if (!m_graphics_device->resize(
-                    static_cast<std::uint32_t>(width),
-                    static_cast<std::uint32_t>(height), m_result.diagnostic))
+                    p_framebuffer_width,
+                    p_framebuffer_height, m_result.diagnostic))
                 return fail_frame(m_result.diagnostic);
 
             if (m_has_scene && (m_scene_data_dirty ||
-                m_prepared_width != static_cast<std::uint32_t>(width) ||
-                m_prepared_height != static_cast<std::uint32_t>(height)))
+                m_prepared_width != p_framebuffer_width ||
+                m_prepared_height != p_framebuffer_height))
             {
                 const float aspect_ratio =
-                    static_cast<float>(width) / static_cast<float>(height);
+                    static_cast<float>(p_framebuffer_width) /
+                    static_cast<float>(p_framebuffer_height);
                 const auto preparation_start = m_test_metrics_enabled
                     ? std::chrono::steady_clock::now()
                     : std::chrono::steady_clock::time_point{};
@@ -332,8 +312,11 @@ namespace Wesd::rendering
                             std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - preparation_start).count());
                 m_result.warnings = std::move(scene_stats.warnings);
-                m_prepared_width = static_cast<std::uint32_t>(width);
-                m_prepared_height = static_cast<std::uint32_t>(height);
+                m_prepared_width = p_framebuffer_width;
+                m_prepared_height = p_framebuffer_height;
+                m_prepared_view = m_view;
+                m_prepared_camera = m_camera;
+                m_prepared_shadow_direction = m_shadow_direction;
                 m_scene_data_dirty = false;
             }
 
@@ -364,6 +347,7 @@ namespace Wesd::rendering
             {
                 if (!m_scene_renderer->capture_frame(
                         *m_graphics_device,
+                        *m_frame_coordinator,
                         *m_options.shadow_capture_directory,
                         m_result.diagnostic))
                     return fail_frame(m_result.diagnostic);
@@ -382,7 +366,6 @@ namespace Wesd::rendering
                 m_graphics_device->flush();
             m_scene_renderer.reset();
             m_graphics_device.reset();
-            m_window_session.reset();
             m_frame_coordinator.reset();
             m_scene = {};
             m_initial_snapshot.reset();
@@ -426,7 +409,6 @@ namespace Wesd::rendering
         InteractiveSceneOptions m_options;
         RendererResult m_result;
         std::unique_ptr<FrameCoordinator> m_frame_coordinator;
-        std::unique_ptr<WindowSession> m_window_session;
         std::unique_ptr<GraphicsDevice> m_graphics_device;
         std::unique_ptr<SceneRenderer> m_scene_renderer;
         std::optional<RenderFrameSnapshot> m_initial_snapshot;
@@ -435,6 +417,9 @@ namespace Wesd::rendering
         std::vector<DirectionalLight> m_directional_lights;
         std::optional<math::Vector3> m_shadow_direction;
         RenderView m_view;
+        RenderView m_prepared_view;
+        std::optional<Camera> m_prepared_camera;
+        std::optional<math::Vector3> m_prepared_shadow_direction;
         std::uint32_t m_prepared_width = 0;
         std::uint32_t m_prepared_height = 0;
         bool m_scene_data_dirty = true;
@@ -461,26 +446,22 @@ namespace Wesd::rendering
 
     RendererResult RenderingManager::initialize(
         const RenderFrameSnapshot& p_initial_snapshot,
-        InputBus& p_input_bus,
+        const platform::NativeWindowHandle& p_window,
+        std::uint32_t p_width,
+        std::uint32_t p_height,
         const InteractiveSceneOptions& p_options)
     {
-        return m_impl->initialize(p_initial_snapshot, p_input_bus, p_options);
-    }
-
-    RendererFrameBeginResult RenderingManager::begin_frame()
-    {
-        return m_impl->begin_frame();
-    }
-
-    void RenderingManager::set_cursor_captured(bool p_captured)
-    {
-        m_impl->set_cursor_captured(p_captured);
+        return m_impl->initialize(
+            p_initial_snapshot, p_window, p_width, p_height, p_options);
     }
 
     RendererResult RenderingManager::render_frame(
-        const RenderFrameSnapshot& p_snapshot)
+        const RenderFrameSnapshot& p_snapshot,
+        std::uint32_t p_framebuffer_width,
+        std::uint32_t p_framebuffer_height)
     {
-        return m_impl->render_frame(p_snapshot);
+        return m_impl->render_frame(
+            p_snapshot, p_framebuffer_width, p_framebuffer_height);
     }
 
     RendererResult RenderingManager::shutdown()
@@ -491,22 +472,6 @@ namespace Wesd::rendering
     void RenderingManager::enable_test_metrics()
     {
         m_impl->enable_test_metrics();
-    }
-
-    bool RenderingManager::test_set_window_size(
-        std::uint32_t p_width, std::uint32_t p_height)
-    {
-        return m_impl->test_set_window_size(p_width, p_height);
-    }
-
-    bool RenderingManager::test_window_should_close() const
-    {
-        return m_impl->test_window_should_close();
-    }
-
-    void RenderingManager::test_wait_events(double p_timeout_seconds) const
-    {
-        m_impl->test_wait_events(p_timeout_seconds);
     }
 
     bool RenderingManager::test_swap_chain_size(

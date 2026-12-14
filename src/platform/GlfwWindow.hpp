@@ -1,21 +1,13 @@
 #pragma once
 
+#include "wednesday/platform/NativeWindowHandle.hpp"
+
 #include <cstdint>
 #include <memory>
 #include <string>
 
 namespace Wesd::platform
 {
-    struct NativeWindowHandle
-    {
-#if defined(_WIN32)
-        void* window = nullptr;
-#elif defined(__linux__)
-        void* display = nullptr;
-        unsigned long window = 0;
-#endif
-    };
-
     class GlfwWindow final
     {
     public:

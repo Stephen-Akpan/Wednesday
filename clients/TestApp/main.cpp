@@ -8,6 +8,7 @@
 #include "wednesday/rendering/FreeLookCameraController.hpp"
 #include "wednesday/scene/RenderNodes.hpp"
 #include "wednesday/rendering/RenderWorld.hpp"
+#include "wednesday/platform/GlfwDisplayManager.hpp"
 
 #include <algorithm>
 #include <array>
@@ -590,8 +591,18 @@ namespace
             Wesd::Project::initialise();
             m_render_snapshot =
                 Wesd::rendering::extract_render_frame(scene_host().active_world());
+            int width = 0;
+            int height = 0;
+            display().framebuffer_size(width, height);
+            if (width <= 0 || height <= 0)
+            {
+                width = static_cast<int>(configuration().window_width);
+                height = static_cast<int>(configuration().window_height);
+            }
             m_renderer_result = m_rendering_manager.initialize(
-                m_render_snapshot, m_engine.input(), m_renderer_options);
+                m_render_snapshot, display().native_window_handle(),
+                static_cast<std::uint32_t>(width),
+                static_cast<std::uint32_t>(height), m_renderer_options);
             if (m_renderer_result.status !=
                 Wesd::rendering::RendererStatus::Succeeded)
             {
@@ -603,32 +614,14 @@ namespace
     private:
         bool begin_frame(float p_delta) override
         {
-            const auto result = m_rendering_manager.begin_frame();
-            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
-            {
-                m_renderer_result.status = result.status;
-                m_renderer_result.diagnostic = result.diagnostic;
-                throw TestAppRendererError(result.status, result.diagnostic);
-            }
-            if (!result.should_render && m_frames_processed == 0)
-            {
-                m_renderer_result.status =
-                    Wesd::rendering::RendererStatus::Failed;
-                m_renderer_result.diagnostic =
-                    "The interactive window closed before the first frame.";
-                throw TestAppRendererError(
-                    m_renderer_result.status, m_renderer_result.diagnostic);
-            }
-            if (!result.should_render)
-                request_quit();
-            if (result.should_render && m_camera && m_camera_node)
+            if (m_camera && m_camera_node)
             {
                 const bool capture_cursor =
                     m_engine.input().is_focused() &&
                     m_engine.input().is_mouse_button_down(Wesd::MouseButton::Right);
                 if (capture_cursor != m_cursor_captured)
                 {
-                    m_rendering_manager.set_cursor_captured(capture_cursor);
+                    display().set_cursor_captured(capture_cursor);
                     m_cursor_captured = capture_cursor;
                 }
                 if (m_camera_controller.update(
@@ -640,14 +633,20 @@ namespace
                     });
                 }
             }
-            return result.should_render && Wesd::Project::begin_frame(p_delta);
+            return Wesd::Project::begin_frame(p_delta);
         }
 
         bool end_frame(float p_delta) override
         {
             m_render_snapshot =
                 Wesd::rendering::extract_render_frame(scene_host().active_world());
-            m_renderer_result = m_rendering_manager.render_frame(m_render_snapshot);
+            int width = 0;
+            int height = 0;
+            display().framebuffer_size(width, height);
+            m_renderer_result = m_rendering_manager.render_frame(
+                m_render_snapshot,
+                width > 0 ? static_cast<std::uint32_t>(width) : 0,
+                height > 0 ? static_cast<std::uint32_t>(height) : 0);
             if (m_renderer_result.status !=
                 Wesd::rendering::RendererStatus::Succeeded)
             {
@@ -664,6 +663,11 @@ namespace
         {
             m_renderer_result = m_rendering_manager.shutdown();
             Wesd::Project::finalise();
+        }
+
+        bool requires_display() const noexcept override
+        {
+            return true;
         }
 
         Wesd::EngineContext& m_engine;
@@ -951,10 +955,11 @@ int main(int argc, char** argv)
             options.renderer.shadow_capture_directory = options.shadow_capture_directory;
         Wesd::ProjectConfig project_config;
         project_config.title = "TestApp";
-        project_config.window_width = options.renderer.width;
-        project_config.window_height = options.renderer.height;
         Wesd::rendering::RendererResult result;
-        Wesd::ApplicationHost host({ {1, 8}, 0 }, std::cerr);
+        Wesd::ApplicationHost host(
+            {{1, 8}, 0,
+             Wesd::platform::create_glfw_display_manager},
+            std::cerr);
         host.run(
             [&options, &scene_path, &project_config, &result](
                 Wesd::ProjectContext& p_context)

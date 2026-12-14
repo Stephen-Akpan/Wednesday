@@ -74,6 +74,7 @@ if(WEDNESDAY_BUILD_RENDERER)
         EXCLUDE_FROM_ALL)
 
     add_library(wednesday_renderer
+        src/platform/GlfwDisplayManager.cpp
         src/platform/GlfwInputAdapter.cpp
         src/platform/GlfwWindow.cpp
         src/rendering/GraphicsDevice.cpp
@@ -82,8 +83,7 @@ if(WEDNESDAY_BUILD_RENDERER)
         src/rendering/RenderingManager.cpp
         src/rendering/SceneResourcePool.cpp
         src/rendering/ScenePipeline.cpp
-        src/rendering/SceneRenderer.cpp
-        src/rendering/WindowSession.cpp)
+        src/rendering/SceneRenderer.cpp)
     target_include_directories(wednesday_renderer
         PUBLIC include
         PRIVATE
@@ -169,6 +169,11 @@ target_compile_definitions(wednesday PRIVATE
     WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(WEDNESDAY_BUILD_RENDERER)
     target_link_libraries(wednesday PRIVATE wednesday_renderer)
+    target_include_directories(wednesday PRIVATE
+        "${WEDNESDAY_DILIGENT_VENDOR}/DiligentCore")
+    if(WIN32)
+        target_compile_definitions(wednesday PRIVATE PLATFORM_WIN32=1)
+    endif()
     target_compile_definitions(wednesday PRIVATE WEDNESDAY_WITH_RENDERER=1)
     target_sources(wednesday PRIVATE tests/FrameCoordinatorTests.cpp)
 endif()

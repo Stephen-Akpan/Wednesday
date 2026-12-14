@@ -482,6 +482,12 @@ void main(in PSInput Input)
             pipeline_info.pPS = pixel_shader;
             pipeline_info.PSODesc.ResourceLayout.DefaultVariableType =
                 Diligent::SHADER_RESOURCE_VARIABLE_TYPE_MUTABLE;
+            const Diligent::ShaderResourceVariableDesc scene_variables[] = {
+                {Diligent::SHADER_TYPE_PIXEL, "ShadowMap",
+                 Diligent::SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC}};
+            pipeline_info.PSODesc.ResourceLayout.Variables = scene_variables;
+            pipeline_info.PSODesc.ResourceLayout.NumVariables =
+                static_cast<Diligent::Uint32>(std::size(scene_variables));
             p_device->CreateGraphicsPipelineState(pipeline_info, &r_pipeline);
             if (!r_pipeline)
             {

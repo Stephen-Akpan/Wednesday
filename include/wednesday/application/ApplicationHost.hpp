@@ -28,6 +28,7 @@ namespace Wesd
     {
         EngineConfig engine;
         std::size_t frame_limit = 0;
+        DisplayManagerFactory display_manager_factory;
     };
 
     class ApplicationHost

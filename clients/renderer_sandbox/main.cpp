@@ -1,7 +1,10 @@
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
 #include "wednesday/core/EngineContext.hpp"
+#include "wednesday/application/Project.hpp"
 #include "wednesday/rendering/RenderingManager.hpp"
+#include "wednesday/platform/GlfwDisplayManager.hpp"
+#include "wednesday/core/input/KeyCodes.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -24,6 +27,7 @@ namespace
         std::filesystem::path asset_path;
         Wesd::rendering::InteractiveSceneOptions renderer;
         std::size_t worker_count = 1;
+        std::optional<std::size_t> frame_limit;
     };
 
     std::size_t automatic_worker_count()
@@ -99,7 +103,7 @@ namespace
                     std::cerr << "Frame limit must be a positive number.\n";
                     return false;
                 }
-                r_options.renderer.frame_limit = frame_limit;
+                r_options.frame_limit = frame_limit;
                 frames_seen = true;
             }
             else
@@ -217,8 +221,8 @@ int main(int argc, char** argv)
                           ? "D3D12"
                           : "Vulkan")
                   << " backend.\n";
-        if (options.renderer.frame_limit)
-            std::cout << "Frame limit: " << *options.renderer.frame_limit << '\n';
+        if (options.frame_limit)
+            std::cout << "Frame limit: " << *options.frame_limit << '\n';
         else
             std::cout << "Controls: arrow keys orbit, -/= zoom, Escape closes.\n";
 
@@ -228,9 +232,34 @@ int main(int argc, char** argv)
             snapshot_builder.add_directional_light(light);
         const auto snapshot = std::move(snapshot_builder).finish();
 
+        Wesd::ProjectConfig display_configuration;
+        display_configuration.title = "Wednesday Renderer Sandbox";
+        Wesd::DisplayManager* display = nullptr;
+        std::string display_diagnostic;
+        std::unique_ptr<Wesd::DisplayManager> owned_display =
+            Wesd::platform::create_glfw_display_manager(
+                display_configuration, engine.input(), display_diagnostic);
+        display = owned_display.get();
+        if (display == nullptr)
+        {
+            engine.shutdown();
+            std::cerr << "Display unavailable: " << display_diagnostic << '\n';
+            return 77;
+        }
+
         Wesd::rendering::RenderingManager rendering_manager;
+        int initial_width = 0;
+        int initial_height = 0;
+        display->framebuffer_size(initial_width, initial_height);
+        if (initial_width <= 0 || initial_height <= 0)
+        {
+            initial_width = static_cast<int>(display_configuration.window_width);
+            initial_height = static_cast<int>(display_configuration.window_height);
+        }
         Wesd::rendering::RendererResult result = rendering_manager.initialize(
-            snapshot, engine.input(), options.renderer);
+            snapshot, display->native_window_handle(),
+            static_cast<std::uint32_t>(initial_width),
+            static_cast<std::uint32_t>(initial_height), options.renderer);
         if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
             result = rendering_manager.shutdown();
@@ -250,14 +279,11 @@ int main(int argc, char** argv)
             const float delta =
                 std::chrono::duration<float>(current_time - previous_time).count();
             previous_time = current_time;
-            const auto frame = rendering_manager.begin_frame();
-            if (frame.status != Wesd::rendering::RendererStatus::Succeeded)
-            {
-                result.status = frame.status;
-                result.diagnostic = frame.diagnostic;
-                break;
-            }
-            if (!frame.should_render)
+            display->poll_events();
+            engine.input().dispatch_pending();
+            if (engine.input().is_key_down(Wesd::KeyCode::Escape))
+                display->request_close();
+            if (display->should_close())
                 break;
             const float yaw_direction =
                 (engine.input().is_key_down(Wesd::KeyCode::Right) ? 1.0f : 0.0f) -
@@ -300,11 +326,21 @@ int main(int argc, char** argv)
             for (const auto& light : snapshot.directional_lights())
                 frame_builder.add_directional_light(light);
             frame_builder.set_view(view);
+            int width = 0;
+            int height = 0;
+            display->framebuffer_size(width, height);
+            if (width <= 0 || height <= 0)
+            {
+                display->wait_events(0.01);
+                continue;
+            }
             result = rendering_manager.render_frame(
-                std::move(frame_builder).finish());
+                std::move(frame_builder).finish(),
+                static_cast<std::uint32_t>(width),
+                static_cast<std::uint32_t>(height));
             if (result.status != Wesd::rendering::RendererStatus::Succeeded ||
-                (options.renderer.frame_limit &&
-                 result.frames_rendered >= *options.renderer.frame_limit))
+                (options.frame_limit &&
+                 result.frames_rendered >= *options.frame_limit))
                 break;
         }
         const auto shutdown_result = rendering_manager.shutdown();

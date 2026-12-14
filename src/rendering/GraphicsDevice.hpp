@@ -1,7 +1,6 @@
 #pragma once
 
 #include "wednesday/rendering/RenderingManager.hpp"
-#include "../platform/GlfwWindow.hpp"
 
 #include "Common/interface/RefCntAutoPtr.hpp"
 #include "Graphics/GraphicsEngine/interface/Buffer.h"

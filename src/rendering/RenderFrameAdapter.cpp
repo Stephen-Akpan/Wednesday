@@ -8,6 +8,16 @@ namespace Wesd::rendering
 {
     namespace
     {
+        bool same_transform(
+            const math::Transform3D& p_left,
+            const math::Transform3D& p_right)
+        {
+            return p_left.basis.x_axis == p_right.basis.x_axis &&
+                p_left.basis.y_axis == p_right.basis.y_axis &&
+                p_left.basis.z_axis == p_right.basis.z_axis &&
+                p_left.origin == p_right.origin;
+        }
+
         bool offset_index(std::size_t& r_index, std::size_t p_offset)
         {
             if (r_index > std::numeric_limits<std::size_t>::max() - p_offset)
@@ -246,8 +256,13 @@ namespace Wesd::rendering
                             "Render snapshot changed the composed root-node layout.";
                         return result;
                     }
-                    r_scene.nodes[node_offset + mesh_index].local_transform =
-                        instance.world_transform;
+                    math::Transform3D& destination =
+                        r_scene.nodes[node_offset + mesh_index].local_transform;
+                    if (!same_transform(destination, instance.world_transform))
+                    {
+                        destination = instance.world_transform;
+                        result.changed = true;
+                    }
                     ++root_offset;
                 }
             }
@@ -272,8 +287,13 @@ namespace Wesd::rendering
                             "Updated render-scene transform is non-finite.";
                         return result;
                     }
-                    r_scene.nodes[node_offset + source_root].local_transform =
-                        transform;
+                    math::Transform3D& destination =
+                        r_scene.nodes[node_offset + source_root].local_transform;
+                    if (!same_transform(destination, transform))
+                    {
+                        destination = transform;
+                        result.changed = true;
+                    }
                     ++root_offset;
                 }
             }

@@ -183,6 +183,66 @@ namespace Wesd::tests
             std::vector<std::string>& m_events;
         };
 
+        class QueuedDisplay final : public DisplayManager
+        {
+        public:
+            explicit QueuedDisplay(InputBus& r_input) : m_input(r_input) {}
+
+            void poll_events() override
+            {
+                if (!m_event_sent)
+                {
+                    m_input.post(KeyInputEvent{KeyCode::A, InputAction::Press, false});
+                    m_event_sent = true;
+                }
+            }
+            bool should_close() const override { return false; }
+            void request_close() override {}
+            platform::NativeWindowHandle native_window_handle() const override
+            {
+                return {};
+            }
+            void framebuffer_size(int& r_width, int& r_height) const override
+            {
+                r_width = 640;
+                r_height = 480;
+            }
+            void set_size(std::uint32_t, std::uint32_t) override {}
+            void wait_events(double) override {}
+            void set_cursor_captured(bool) override {}
+
+        private:
+            InputBus& m_input;
+            bool m_event_sent = false;
+        };
+
+        class DisplayProject final : public Project
+        {
+        public:
+            DisplayProject(EngineContext& r_engine, bool& r_observed_input)
+                : Project(ProjectConfig{}),
+                  m_engine(r_engine),
+                  m_observed_input(r_observed_input)
+            {
+            }
+
+            bool requires_display() const noexcept override { return true; }
+
+            bool begin_frame(float p_delta) override
+            {
+                int width = 0;
+                int height = 0;
+                display().framebuffer_size(width, height);
+                m_observed_input = width == 640 && height == 480 &&
+                    m_engine.input().was_key_pressed(KeyCode::A);
+                return Project::begin_frame(p_delta);
+            }
+
+        private:
+            EngineContext& m_engine;
+            bool& m_observed_input;
+        };
+
         void application_host_runs_bounded_project_lifecycle(const TestOptions&)
         {
             std::size_t initializations = 0;
@@ -205,6 +265,28 @@ namespace Wesd::tests
                 "application host did not execute the exact project lifecycle");
             require(host.engine().is_shutdown(),
                 "application host did not shut down its engine context");
+        }
+
+        void application_host_owns_opt_in_display_and_dispatches_input(
+            const TestOptions&)
+        {
+            bool observed_input = false;
+            std::ostringstream log_output;
+            ApplicationHost host(
+                {{1, 8}, 1,
+                 [](const ProjectConfig&, InputBus& r_input, std::string&)
+                 {
+                     return std::make_unique<QueuedDisplay>(r_input);
+                 }},
+                log_output);
+            host.run(
+                [&observed_input](ProjectContext& p_context)
+                {
+                    return std::make_unique<DisplayProject>(
+                        p_context.engine, observed_input);
+                });
+            require(observed_input,
+                    "ApplicationHost did not poll its display and dispatch input before project hooks");
         }
 
         void application_host_orders_frame_hooks_around_scene_processing(
@@ -510,6 +592,8 @@ namespace Wesd::tests
     {
         r_tests.push_back({ "application", "bounded-lifecycle",
             application_host_runs_bounded_project_lifecycle });
+        r_tests.push_back({ "application", "display-input-lifecycle",
+            application_host_owns_opt_in_display_and_dispatches_input });
         r_tests.push_back({ "application", "frame-hook-order",
             application_host_orders_frame_hooks_around_scene_processing });
         r_tests.push_back({ "application", "failure-cleanup",

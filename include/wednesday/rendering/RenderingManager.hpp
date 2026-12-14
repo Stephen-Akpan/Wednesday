@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wednesday/core/input/InputBus.hpp"
+#include "wednesday/platform/NativeWindowHandle.hpp"
 #include "wednesday/rendering/Camera.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 #include "wednesday/rendering/RenderWorld.hpp"
@@ -36,12 +36,8 @@ namespace Wesd::rendering
     struct InteractiveSceneOptions
     {
         RendererBackend backend = RendererBackend::D3D12;
-        std::uint32_t width = 1280;
-        std::uint32_t height = 720;
-        std::optional<std::size_t> frame_limit;
         std::optional<Camera> camera;
         bool vsync = true;
-        std::string window_title = "Wednesday Application";
         std::vector<DirectionalLight> directional_lights{DirectionalLight{}};
         std::optional<std::filesystem::path> shadow_capture_directory;
         std::optional<std::filesystem::path> environment_map_path;
@@ -59,13 +55,6 @@ namespace Wesd::rendering
         std::vector<std::string> warnings;
     };
 
-    struct RendererFrameBeginResult
-    {
-        RendererStatus status = RendererStatus::Failed;
-        bool should_render = false;
-        std::string diagnostic;
-    };
-
     class RenderingManager final
     {
     public:
@@ -77,20 +66,20 @@ namespace Wesd::rendering
 
         RendererResult initialize(
             const RenderFrameSnapshot& p_initial_snapshot,
-            InputBus& p_input_bus,
+            const platform::NativeWindowHandle& p_window,
+            std::uint32_t p_width,
+            std::uint32_t p_height,
             const InteractiveSceneOptions& p_options);
-        RendererFrameBeginResult begin_frame();
-        void set_cursor_captured(bool p_captured);
-        RendererResult render_frame(const RenderFrameSnapshot& p_snapshot);
+        RendererResult render_frame(
+            const RenderFrameSnapshot& p_snapshot,
+            std::uint32_t p_framebuffer_width,
+            std::uint32_t p_framebuffer_height);
         RendererResult shutdown();
 
     private:
         friend class RendererTestRunner;
 
         void enable_test_metrics();
-        bool test_set_window_size(std::uint32_t p_width, std::uint32_t p_height);
-        bool test_window_should_close() const;
-        void test_wait_events(double p_timeout_seconds) const;
         bool test_swap_chain_size(std::uint32_t& r_width, std::uint32_t& r_height) const;
         std::size_t test_batch_count() const;
         std::uint64_t test_instance_upload_bytes() const;

@@ -170,7 +170,6 @@ namespace Wesd::rendering
         const RenderView& p_view,
         const Camera* p_camera,
         std::optional<math::Vector3> p_shadow_direction,
-        bool p_shadows_enabled,
         const std::optional<std::filesystem::path>& p_environment_map_path,
         SceneRendererStats& r_stats,
         std::string& r_diagnostic)
@@ -202,7 +201,7 @@ namespace Wesd::rendering
         std::uint64_t texture_upload_bytes = 0;
         if (!m_resource_pool.initialize(
                 r_device, context, m_scene_pipeline, m_transparent_pipeline,
-                m_shadow_pipeline, p_scene, *prepared.data, p_shadows_enabled,
+                m_shadow_pipeline, p_scene, *prepared.data,
                 p_environment_map_path, texture_upload_bytes, r_diagnostic))
             return false;
         m_batches = prepared.data->batches;
@@ -299,46 +298,80 @@ namespace Wesd::rendering
                     resources.environment_enabled, resources.environment_max_mip,
                     lighting, r_diagnostic) ||
                 !update_lighting_constants(
-                    context, resources.lighting_constants, lighting, r_diagnostic) ||
-                !m_resource_pool.update_instances(context, m_instances, r_diagnostic))
+                    context, resources.lighting_constants, lighting, r_diagnostic))
+                return false;
+            // Diligent discards dynamic buffer contents at the end of every frame.
+            if (!m_resource_pool.update_instances(context, m_instances, r_diagnostic))
                 return false;
         }
 
-        SceneDrawFrame draw_frame{
+        Diligent::ITextureView* const back_buffer =
+            swap_chain->GetCurrentBackBufferRTV();
+        Diligent::ITextureView* const depth_buffer =
+            swap_chain->GetDepthBufferDSV();
+        if (back_buffer == nullptr || depth_buffer == nullptr)
+        {
+            r_diagnostic = "Swap chain render-target views are unavailable.";
+            return false;
+        }
+
+        r_frame_coordinator.reset();
+        const Diligent::SwapChainDesc& swap_chain_description =
+            swap_chain->GetDesc();
+        const SceneGraphResources graph_resources{
+            r_frame_coordinator.import_texture(
+                "Swapchain color", back_buffer->GetTexture(), back_buffer, nullptr),
+            r_frame_coordinator.import_texture(
+                "Swapchain depth", depth_buffer->GetTexture(), nullptr, depth_buffer),
+            {}};
+        Diligent::TextureDesc shadow_description;
+        shadow_description.Type = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
+        shadow_description.ArraySize =
+            static_cast<Diligent::Uint32>(directional_shadow_cascade_count);
+        shadow_description.Width = directional_shadow_map_resolution;
+        shadow_description.Height = directional_shadow_map_resolution;
+        shadow_description.Format = Diligent::TEX_FORMAT_D32_FLOAT;
+        shadow_description.BindFlags =
+            Diligent::BIND_DEPTH_STENCIL | Diligent::BIND_SHADER_RESOURCE;
+        SceneGraphResources resources = graph_resources;
+        resources.shadow_map = r_frame_coordinator.create_transient_texture(
+            "Directional shadow map", shadow_description);
+        m_last_shadow_map = resources.shadow_map;
+        const SceneDrawFrame draw_frame{
             context,
             p_has_scene ? &p_scene : nullptr,
-            swap_chain->GetCurrentBackBufferRTV(),
-            swap_chain->GetDepthBufferDSV(),
+            nullptr,
+            nullptr,
+            nullptr,
+            {},
             &m_batches,
             &m_shadow_cascades,
             &m_transparent_draws,
             p_shadows_enabled};
-        r_frame_coordinator.reset();
-        const SceneGraphResources graph_resources{
-            r_frame_coordinator.import_resource("Swapchain color"),
-            r_frame_coordinator.import_resource("Swapchain depth"),
-            r_frame_coordinator.create_resource("Directional shadow map")};
         const bool passes_registered = p_has_scene
             ? add_render_passes(
-                  r_frame_coordinator, draw_frame, graph_resources,
+                  r_frame_coordinator, draw_frame, resources,
                   r_counts, r_diagnostic)
             : add_clear_pass(
                   r_frame_coordinator, draw_frame,
-                  graph_resources.color_target, r_diagnostic);
-        return passes_registered &&
-            r_frame_coordinator.execute(r_diagnostic);
+                  resources.color_target, r_diagnostic);
+        return passes_registered && r_frame_coordinator.execute(
+            r_device, swap_chain_description.Width,
+            swap_chain_description.Height, r_diagnostic);
     }
 
     bool SceneRenderer::capture_frame(
         GraphicsDevice& r_device,
+        const FrameCoordinator& p_frame_coordinator,
         const std::filesystem::path& p_directory,
         std::string& r_diagnostic)
     {
         Diligent::IDeviceContext* const context = r_device.context();
         Diligent::ISwapChain* const swap_chain = r_device.swap_chain();
-        const SceneGpuResources& resources = m_resource_pool.resources();
+        Diligent::ITexture* const shadow_map =
+            p_frame_coordinator.texture(m_last_shadow_map);
         if (context == nullptr || swap_chain == nullptr ||
-            resources.shadow_map == nullptr)
+            shadow_map == nullptr)
         {
             r_diagnostic = "Scene capture resources are unavailable.";
             return false;
@@ -354,7 +387,7 @@ namespace Wesd::rendering
             0, nullptr, nullptr,
             Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
         return RenderCapture::capture_shadow_and_color(
-            r_device, context, resources.shadow_map,
+            r_device, context, shadow_map,
             back_buffer->GetTexture(), p_directory, r_diagnostic);
     }
 
@@ -366,7 +399,6 @@ namespace Wesd::rendering
         std::string& r_diagnostic)
     {
         if (p_frame.context == nullptr || p_frame.scene == nullptr ||
-            p_frame.back_buffer == nullptr || p_frame.depth_buffer == nullptr ||
             p_frame.batches == nullptr || p_frame.shadow_cascades == nullptr ||
             p_frame.transparent_draws == nullptr)
         {
@@ -385,28 +417,57 @@ namespace Wesd::rendering
             }
             if (!r_frame_coordinator.add_pass(
                     "Directional Shadow",
-                    {},
-                    {p_resources.shadow_map},
-                    [this, p_frame, &r_counts](std::string& r_pass_diagnostic)
+                    {{p_resources.shadow_map, FrameResourceAccess::DepthWrite}},
+                    [this, p_frame, p_resources, &r_counts](
+                        const PassExecutionContext& p_context,
+                        std::string& r_pass_diagnostic)
                     {
-                        return draw_shadow_pass(
-                            p_frame, r_counts, r_pass_diagnostic);
+                        SceneDrawFrame frame = p_frame;
+                        for (std::size_t cascade = 0;
+                             cascade < frame.shadow_map_dsvs.size(); ++cascade)
+                        {
+                            frame.shadow_map_dsvs[cascade] = p_context.view(
+                                p_resources.shadow_map,
+                                Diligent::TEXTURE_VIEW_DEPTH_STENCIL,
+                                static_cast<std::uint32_t>(cascade));
+                        }
+                        return draw_shadow_pass(frame, r_counts, r_pass_diagnostic);
                     },
                     r_diagnostic))
                 return false;
         }
 
-        std::vector<FrameResourceHandle> opaque_reads;
+        std::vector<FrameResourceUse> opaque_uses{
+            {p_resources.color_target, FrameResourceAccess::RenderTarget},
+            {p_resources.depth_target, FrameResourceAccess::DepthWrite}};
         if (p_frame.shadows_enabled)
-            opaque_reads.push_back(p_resources.shadow_map);
+            opaque_uses.push_back(
+                {p_resources.shadow_map, FrameResourceAccess::ShaderRead});
         if (!r_frame_coordinator.add_pass(
                 "Opaque",
-                std::move(opaque_reads),
-                {p_resources.color_target, p_resources.depth_target},
-                [this, p_frame, &r_counts](std::string&)
+                std::move(opaque_uses),
+                [this, p_frame, p_resources, &r_counts](
+                    const PassExecutionContext& p_context,
+                    std::string& r_pass_diagnostic)
                 {
-                    clear_scene_targets(p_frame);
-                    draw_opaque_pass(p_frame, r_counts);
+                    SceneDrawFrame frame = p_frame;
+                    frame.back_buffer = p_context.view(
+                        p_resources.color_target,
+                        Diligent::TEXTURE_VIEW_RENDER_TARGET);
+                    frame.depth_buffer = p_context.view(
+                        p_resources.depth_target,
+                        Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
+                    if (p_frame.shadows_enabled)
+                    {
+                        frame.shadow_map_srv = p_context.view(
+                            p_resources.shadow_map,
+                            Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                        if (!m_resource_pool.bind_shadow_map(
+                                frame.shadow_map_srv, r_pass_diagnostic))
+                            return false;
+                    }
+                    clear_scene_targets(frame);
+                    draw_opaque_pass(frame, r_counts);
                     return true;
                 },
                 r_diagnostic))
@@ -414,17 +475,36 @@ namespace Wesd::rendering
 
         if (!p_frame.transparent_draws->empty())
         {
-            std::vector<FrameResourceHandle> transparent_reads{
-                p_resources.depth_target};
+            std::vector<FrameResourceUse> transparent_uses{
+                {p_resources.color_target, FrameResourceAccess::RenderTarget},
+                {p_resources.depth_target, FrameResourceAccess::DepthWrite}};
             if (p_frame.shadows_enabled)
-                transparent_reads.push_back(p_resources.shadow_map);
+                transparent_uses.push_back(
+                    {p_resources.shadow_map, FrameResourceAccess::ShaderRead});
             if (!r_frame_coordinator.add_pass(
                     "Transparent",
-                    std::move(transparent_reads),
-                    {p_resources.color_target},
-                    [this, p_frame, &r_counts](std::string&)
+                    std::move(transparent_uses),
+                    [this, p_frame, p_resources, &r_counts](
+                        const PassExecutionContext& p_context,
+                        std::string& r_pass_diagnostic)
                     {
-                        draw_transparent_pass(p_frame, r_counts);
+                        SceneDrawFrame frame = p_frame;
+                        frame.back_buffer = p_context.view(
+                            p_resources.color_target,
+                            Diligent::TEXTURE_VIEW_RENDER_TARGET);
+                        frame.depth_buffer = p_context.view(
+                            p_resources.depth_target,
+                            Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
+                        if (p_frame.shadows_enabled)
+                        {
+                            frame.shadow_map_srv = p_context.view(
+                                p_resources.shadow_map,
+                                Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                            if (!m_resource_pool.bind_shadow_map(
+                                    frame.shadow_map_srv, r_pass_diagnostic))
+                                return false;
+                        }
+                        draw_transparent_pass(frame, r_counts);
                         return true;
                     },
                     r_diagnostic))
@@ -439,23 +519,28 @@ namespace Wesd::rendering
         FrameResourceHandle p_color_target,
         std::string& r_diagnostic)
     {
-        if (p_frame.context == nullptr || p_frame.back_buffer == nullptr)
+        if (p_frame.context == nullptr)
         {
             r_diagnostic = "Clear pass is missing its context or color target.";
             return false;
         }
         return r_frame_coordinator.add_pass(
-            "Clear", {}, {p_color_target},
-            [p_frame](std::string&)
+            "Clear",
+            {{p_color_target, FrameResourceAccess::RenderTarget}},
+            [p_frame, p_color_target](
+                const PassExecutionContext& p_context, std::string&)
             {
-                Diligent::ITextureView* back_buffer = p_frame.back_buffer;
+                Diligent::ITextureView* back_buffer = p_context.view(
+                    p_color_target, Diligent::TEXTURE_VIEW_RENDER_TARGET);
+                if (back_buffer == nullptr)
+                    return false;
                 p_frame.context->SetRenderTargets(
                     1, &back_buffer, nullptr,
-                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
                 constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
                 p_frame.context->ClearRenderTarget(
-                    p_frame.back_buffer, clear_color,
-                    Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                    back_buffer, clear_color,
+                    Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
                 return true;
             },
             r_diagnostic);
@@ -464,16 +549,18 @@ namespace Wesd::rendering
     void SceneRenderer::clear_scene_targets(const SceneDrawFrame& p_frame)
     {
         Diligent::ITextureView* back_buffer = p_frame.back_buffer;
+        if (back_buffer == nullptr || p_frame.depth_buffer == nullptr)
+            return;
         p_frame.context->SetRenderTargets(
             1, &back_buffer, p_frame.depth_buffer,
-            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
         constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
         p_frame.context->ClearRenderTarget(
             p_frame.back_buffer, clear_color,
-            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
         p_frame.context->ClearDepthStencil(
             p_frame.depth_buffer, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
-            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
     }
 
     bool SceneRenderer::draw_shadow_pass(
@@ -511,7 +598,7 @@ namespace Wesd::rendering
              ++cascade_index)
         {
             Diligent::ITextureView* const shadow_dsv =
-                resources.shadow_map_dsvs[cascade_index];
+                p_frame.shadow_map_dsvs[cascade_index];
             if (shadow_dsv == nullptr ||
                 !update_shadow_constants(
                     context, resources.shadow_constants,
@@ -524,10 +611,10 @@ namespace Wesd::rendering
             }
             context->SetRenderTargets(
                 0, nullptr, shadow_dsv,
-                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
             context->ClearDepthStencil(
                 shadow_dsv, Diligent::CLEAR_DEPTH_FLAG, 1.0f, 0,
-                Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+                Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
 
             for (const RenderBatch& batch : *p_frame.batches)
             {
@@ -612,9 +699,11 @@ namespace Wesd::rendering
         Diligent::IDeviceContext* const context = p_frame.context;
         const SceneGpuResources& resources = m_resource_pool.resources();
         Diligent::ITextureView* back_buffer = p_frame.back_buffer;
+        if (back_buffer == nullptr || p_frame.depth_buffer == nullptr)
+            return;
         context->SetRenderTargets(
             1, &back_buffer, p_frame.depth_buffer,
-            Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
         context->SetPipelineState(m_transparent_pipeline);
         for (const TransparentRenderDraw& transparent_draw :
              *p_frame.transparent_draws)

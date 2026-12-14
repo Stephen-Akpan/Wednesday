@@ -114,6 +114,28 @@ namespace Wesd::rendering
             return true;
         }
 
+        bool create_shadow_fallback_texture(
+            GraphicsDevice& p_device,
+            Diligent::RefCntAutoPtr<Diligent::ITexture>& r_texture,
+            std::string& r_diagnostic)
+        {
+            Diligent::TextureDesc description;
+            description.Name = "Wednesday shadow fallback texture";
+            description.Type = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
+            description.Width = 1;
+            description.Height = 1;
+            description.ArraySize = 1;
+            description.Format = Diligent::TEX_FORMAT_R32_FLOAT;
+            description.BindFlags = Diligent::BIND_SHADER_RESOURCE;
+            description.Usage = Diligent::USAGE_IMMUTABLE;
+            constexpr float unshadowed_depth = 1.0f;
+            Diligent::TextureSubResData subresource{
+                &unshadowed_depth, sizeof(unshadowed_depth)};
+            Diligent::TextureData initial_data{&subresource, 1};
+            return p_device.create_texture(
+                description, &initial_data, r_texture, r_diagnostic);
+        }
+
         struct EnvironmentMapData
         {
             std::uint32_t width = 0;
@@ -287,50 +309,10 @@ namespace Wesd::rendering
             return true;
         }
 
-        bool create_shadow_map_resources(GraphicsDevice& p_device,
-                                         bool p_shadows_enabled,
-                                         SceneGpuResources& r_resources,
-                                         std::string& r_diagnostic)
+        bool create_shadow_sampler(GraphicsDevice& p_device,
+                                   SceneGpuResources& r_resources,
+                                   std::string& r_diagnostic)
         {
-            Diligent::TextureDesc description;
-            description.Name = "Wednesday directional shadow map";
-            description.Type = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
-            description.ArraySize = p_shadows_enabled
-                ? static_cast<Diligent::Uint32>(directional_shadow_cascade_count)
-                : 1;
-            description.Width = p_shadows_enabled ? directional_shadow_map_resolution : 1;
-            description.Height = p_shadows_enabled ? directional_shadow_map_resolution : 1;
-            description.Format = Diligent::TEX_FORMAT_D32_FLOAT;
-            description.BindFlags =
-                Diligent::BIND_DEPTH_STENCIL | Diligent::BIND_SHADER_RESOURCE;
-            if (!p_device.create_texture(
-                    description, nullptr, r_resources.shadow_map, r_diagnostic))
-                return false;
-
-            r_resources.shadow_map_srv = r_resources.shadow_map->GetDefaultView(
-                Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-            const std::size_t cascade_views =
-                p_shadows_enabled ? directional_shadow_cascade_count : 1;
-            for (std::size_t cascade = 0; cascade < cascade_views; ++cascade)
-            {
-                Diligent::TextureViewDesc view_description;
-                view_description.ViewType = Diligent::TEXTURE_VIEW_DEPTH_STENCIL;
-                view_description.TextureDim = Diligent::RESOURCE_DIM_TEX_2D_ARRAY;
-                view_description.FirstArraySlice =
-                    static_cast<Diligent::Uint32>(cascade);
-                view_description.NumArraySlices = 1;
-                r_resources.shadow_map->CreateView(
-                    view_description, &r_resources.shadow_map_dsvs[cascade]);
-            }
-            if (!r_resources.shadow_map_srv ||
-                std::any_of(r_resources.shadow_map_dsvs.begin(),
-                            r_resources.shadow_map_dsvs.begin() + cascade_views,
-                            [](const auto& p_view) { return !p_view; }))
-            {
-                r_diagnostic = "DiligentCore failed to create directional shadow map views.";
-                return false;
-            }
-
             Diligent::SamplerDesc sampler_description;
             sampler_description.MinFilter = Diligent::FILTER_TYPE_POINT;
             sampler_description.MagFilter = Diligent::FILTER_TYPE_POINT;
@@ -640,14 +622,12 @@ namespace Wesd::rendering
                                         Diligent::IPipelineState* p_shadow_pipeline,
                                         const assets::CpuStaticScene& p_scene,
                                         const RenderSceneData& p_render_data,
-                                        bool p_shadows_enabled,
                                         const EnvironmentMapData* p_environment,
                                         SceneGpuResources& r_resources,
                                         std::uint64_t& r_texture_upload_bytes,
                                         std::string& r_diagnostic)
         {
-            if (!create_shadow_map_resources(p_device, p_shadows_enabled, r_resources,
-                                             r_diagnostic))
+            if (!create_shadow_sampler(p_device, r_resources, r_diagnostic))
                 return false;
             r_resources.base_color_images.resize(p_scene.images.size());
             r_resources.data_images.resize(p_scene.images.size());
@@ -735,6 +715,9 @@ namespace Wesd::rendering
             {
                 return false;
             }
+            if (!create_shadow_fallback_texture(
+                    p_device, r_resources.shadow_fallback_texture, r_diagnostic))
+                return false;
             assets::CpuImage normal_fallback_image;
             normal_fallback_image.width = 1;
             normal_fallback_image.height = 1;
@@ -817,7 +800,9 @@ namespace Wesd::rendering
                         material.base_color_sampler,
                         metallic_roughness_view, material.metallic_roughness_sampler,
                         normal_view, material.normal_sampler,
-                        r_resources.lighting_constants, r_resources.shadow_map_srv,
+                        r_resources.lighting_constants,
+                        r_resources.shadow_fallback_texture->GetDefaultView(
+                            Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                         r_resources.shadow_sampler, r_resources.environment_map_srv,
                         r_resources.environment_sampler, r_resources.shadow_constants, &material,
                         r_resources.materials[material_index], r_diagnostic))
@@ -835,7 +820,9 @@ namespace Wesd::rendering
                 default_sampler,
                 r_resources.normal_fallback_texture->GetDefaultView(
                     Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
-                default_sampler, r_resources.lighting_constants, r_resources.shadow_map_srv,
+                default_sampler, r_resources.lighting_constants,
+                r_resources.shadow_fallback_texture->GetDefaultView(
+                    Diligent::TEXTURE_VIEW_SHADER_RESOURCE),
                 r_resources.shadow_sampler, r_resources.environment_map_srv,
                 r_resources.environment_sampler, r_resources.shadow_constants, nullptr,
                 r_resources.default_material, r_diagnostic);
@@ -889,7 +876,6 @@ namespace Wesd::rendering
         Diligent::IPipelineState* p_shadow_pipeline,
         const assets::CpuStaticScene& p_scene,
         const RenderSceneData& p_render_data,
-        bool p_shadows_enabled,
         const std::optional<std::filesystem::path>& p_environment_map_path,
         std::uint64_t& r_texture_upload_bytes,
         std::string& r_diagnostic)
@@ -924,7 +910,7 @@ namespace Wesd::rendering
                 m_resources.instance_buffer, r_diagnostic) ||
             !create_scene_gpu_resources(
                 r_device, p_context, p_scene_pipeline, p_transparent_pipeline,
-                p_shadow_pipeline, p_scene, p_render_data, p_shadows_enabled,
+                p_shadow_pipeline, p_scene, p_render_data,
                 environment ? &*environment : nullptr, m_resources,
                 r_texture_upload_bytes, r_diagnostic))
             return false;
@@ -938,6 +924,39 @@ namespace Wesd::rendering
     {
         return update_dynamic_instance_buffer(
             p_context, m_resources.instance_buffer, p_instances, r_diagnostic);
+    }
+
+    bool SceneResourcePool::bind_shadow_map(
+        Diligent::ITextureView* p_shadow_map,
+        std::string& r_diagnostic)
+    {
+        if (p_shadow_map == nullptr)
+        {
+            r_diagnostic = "Frame graph did not provide a shadow-map shader view.";
+            return false;
+        }
+        const auto bind = [&](Diligent::IShaderResourceBinding* p_binding)
+        {
+            auto* const variable = p_binding != nullptr
+                ? p_binding->GetVariableByName(
+                      Diligent::SHADER_TYPE_PIXEL, "ShadowMap")
+                : nullptr;
+            if (variable == nullptr)
+            {
+                r_diagnostic =
+                    "Material shader resources do not expose the ShadowMap variable.";
+                return false;
+            }
+            variable->Set(p_shadow_map);
+            return true;
+        };
+        for (MaterialGpuResources& material : m_resources.materials)
+        {
+            if (!bind(material.binding) || !bind(material.transparent_binding))
+                return false;
+        }
+        return bind(m_resources.default_material.binding) &&
+            bind(m_resources.default_material.transparent_binding);
     }
 
     SceneGpuResources& SceneResourcePool::resources()

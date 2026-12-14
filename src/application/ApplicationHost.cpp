@@ -1,5 +1,6 @@
 #include "wednesday/application/ApplicationHost.hpp"
 
+#include "wednesday/core/input/KeyCodes.hpp"
 #include "wednesday/serialization/ProjectSerializer.hpp"
 
 #include <chrono>
@@ -85,6 +86,7 @@ namespace Wesd
             std::move(project_config),
             m_options.frame_limit};
         std::unique_ptr<Project> project;
+        std::unique_ptr<DisplayManager> display;
         bool finalized = false;
         try
         {
@@ -92,11 +94,48 @@ namespace Wesd
             if (!project)
                 throw std::runtime_error("project factory returned a null project");
 
+            if (project->requires_display())
+            {
+                if (!m_options.display_manager_factory)
+                    throw std::runtime_error(
+                        "project requires a display but ApplicationHost has no display factory");
+                std::string display_diagnostic;
+                display = m_options.display_manager_factory(
+                    project->configuration(), m_engine.input(),
+                    display_diagnostic);
+                if (!display)
+                {
+                    if (display_diagnostic.empty())
+                        display_diagnostic =
+                            "display factory failed without a diagnostic";
+                    throw std::runtime_error(display_diagnostic);
+                }
+                project->set_display(display.get());
+            }
+
             project->initialise();
             std::size_t frame_count = 0;
             auto previous_time = std::chrono::steady_clock::now();
             while (project->is_running())
             {
+                if (display)
+                {
+                    display->poll_events();
+                    m_engine.input().dispatch_pending();
+                    if (m_engine.input().is_key_down(KeyCode::Escape))
+                        display->request_close();
+                    if (display->should_close())
+                        break;
+                    int framebuffer_width = 0;
+                    int framebuffer_height = 0;
+                    display->framebuffer_size(
+                        framebuffer_width, framebuffer_height);
+                    if (framebuffer_width <= 0 || framebuffer_height <= 0)
+                    {
+                        display->wait_events(0.01);
+                        continue;
+                    }
+                }
                 const auto current_time = std::chrono::steady_clock::now();
                 const float delta =
                     std::chrono::duration<float>(current_time - previous_time).count();

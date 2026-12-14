@@ -1,6 +1,7 @@
 #include "RuntimeProject.hpp"
 
 #include "wednesday/application/ApplicationHost.hpp"
+#include "wednesday/platform/GlfwDisplayManager.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -62,7 +63,10 @@ int main(int argc, char** argv)
 
     try
     {
-        Wesd::ApplicationHost host({ { 1, 8 }, frame_limit }, std::cerr);
+        Wesd::ApplicationHost host(
+            {{1, 8}, frame_limit,
+             Wesd::platform::create_glfw_display_manager},
+            std::cerr);
         host.run(
             project_path,
             [](Wesd::ProjectContext& p_context)

@@ -1,7 +1,11 @@
 #include "RendererTestRunner.hpp"
 
 #include "wednesday/assets/AssetPipeline.hpp"
+#include "wednesday/application/Project.hpp"
+#include "wednesday/core/input/KeyCodes.hpp"
+#include "wednesday/core/input/InputBus.hpp"
 #include "wednesday/rendering/RenderWorld.hpp"
+#include "wednesday/platform/GlfwDisplayManager.hpp"
 
 #include <chrono>
 #include <memory>
@@ -48,22 +52,36 @@ namespace Wesd::rendering
 
         InteractiveSceneOptions manager_options;
         manager_options.backend = p_options.backend;
-        manager_options.width = p_options.width;
-        manager_options.height = p_options.height;
-        manager_options.frame_limit = p_options.frame_count;
         manager_options.vsync = p_options.vsync;
-        manager_options.window_title = p_options.window_title;
         manager_options.directional_lights = p_options.directional_lights;
         manager_options.shadow_capture_directory =
             p_options.shadow_capture_directory;
         manager_options.environment_map_path = p_options.environment_map_path;
 
         InputBus input_bus;
+        ProjectConfig display_configuration;
+        display_configuration.window_width = p_options.width;
+        display_configuration.window_height = p_options.height;
+        display_configuration.title = p_options.window_title;
+        std::string display_diagnostic;
+        std::unique_ptr<DisplayManager> display =
+            platform::create_glfw_display_manager(
+                display_configuration, input_bus, display_diagnostic);
+        if (!display)
+        {
+            result.status = RendererStatus::EnvironmentUnavailable;
+            result.diagnostic = display_diagnostic.empty()
+                ? "Failed to initialize the renderer test display."
+                : std::move(display_diagnostic);
+            return result;
+        }
         RenderingManager manager;
         if (p_options.benchmark_warmup_frames)
             manager.enable_test_metrics();
         const RendererResult initialization =
-            manager.initialize(snapshot, input_bus, manager_options);
+            manager.initialize(
+                snapshot, display->native_window_handle(),
+                p_options.width, p_options.height, manager_options);
         static_cast<RendererResult&>(result) = initialization;
         if (initialization.status != RendererStatus::Succeeded)
         {
@@ -92,37 +110,35 @@ namespace Wesd::rendering
             p_options.benchmark_warmup_frames.value_or(0);
 
         while (completed_frames < p_options.frame_count &&
-               !manager.test_window_should_close())
+               !display->should_close())
         {
             if (p_options.resize_probe && !resize_requested &&
                 completed_frames >= p_options.resize_probe->after_frame)
             {
-                if (!manager.test_set_window_size(
-                        p_options.resize_probe->width,
-                        p_options.resize_probe->height))
-                {
-                    result.status = RendererStatus::Failed;
-                    result.diagnostic = "Failed to request the renderer window resize.";
-                    break;
-                }
+                display->set_size(
+                    p_options.resize_probe->width,
+                    p_options.resize_probe->height);
                 resize_requested = true;
             }
 
-            const RendererFrameBeginResult frame_begin =
-                manager.begin_frame();
-            if (frame_begin.status != RendererStatus::Succeeded)
-            {
-                result.status = frame_begin.status;
-                result.diagnostic = frame_begin.diagnostic;
+            display->poll_events();
+            input_bus.dispatch_pending();
+            if (input_bus.is_key_down(KeyCode::Escape))
+                display->request_close();
+            if (display->should_close())
                 break;
-            }
-            if (!frame_begin.should_render)
+            int width = 0;
+            int height = 0;
+            display->framebuffer_size(width, height);
+            if (width <= 0 || height <= 0)
             {
-                manager.test_wait_events(0.01);
+                display->wait_events(0.01);
                 continue;
             }
 
-            const RendererResult frame_result = manager.render_frame(snapshot);
+            const RendererResult frame_result = manager.render_frame(
+                snapshot, static_cast<std::uint32_t>(width),
+                static_cast<std::uint32_t>(height));
             if (frame_result.status != RendererStatus::Succeeded)
             {
                 static_cast<RendererResult&>(result) = frame_result;
@@ -133,12 +149,13 @@ namespace Wesd::rendering
             static_cast<RendererResult&>(result) = frame_result;
             if (resize_requested && p_options.resize_probe)
             {
-                std::uint32_t width = 0;
-                std::uint32_t height = 0;
+                std::uint32_t swap_chain_width = 0;
+                std::uint32_t swap_chain_height = 0;
                 result.resize_observed =
-                    manager.test_swap_chain_size(width, height) &&
-                    width == p_options.resize_probe->width &&
-                    height == p_options.resize_probe->height;
+                    manager.test_swap_chain_size(
+                        swap_chain_width, swap_chain_height) &&
+                    swap_chain_width == p_options.resize_probe->width &&
+                    swap_chain_height == p_options.resize_probe->height;
             }
 
             const bool frame_is_measured =

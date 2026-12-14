@@ -255,6 +255,11 @@ namespace Wesd::tests
                     composed.scene->nodes[2].meshes == std::vector<std::size_t>({ 1 }),
                 "render snapshot composition lost node transforms or hierarchy");
 
+            const rendering::RenderFrameUpdateResult unchanged =
+                rendering::update_static_scene_transforms(snapshot, *composed.scene);
+            require(unchanged.succeeded() && !unchanged.changed,
+                    "unchanged transforms were reported as modified");
+
             rendering::RenderFrameBuilder updated_builder;
             updated_builder.add_static_mesh({
                 snapshot.static_meshes()[0].scene,
@@ -267,7 +272,7 @@ namespace Wesd::tests
             const rendering::RenderFrameUpdateResult update =
                 rendering::update_static_scene_transforms(
                     std::move(updated_builder).finish(), *composed.scene);
-            require(update.succeeded(), update.diagnostic);
+            require(update.succeeded() && update.changed, update.diagnostic);
             require(composed.scene->nodes[0].local_transform.origin ==
                         math::Vector3{ 7.0f, 0.0f, 0.0f } &&
                     composed.scene->nodes[2].local_transform.origin ==

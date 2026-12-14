@@ -85,10 +85,7 @@ namespace Wesd::rendering
         Diligent::RefCntAutoPtr<Diligent::IBuffer> instance_buffer;
         Diligent::RefCntAutoPtr<Diligent::ITexture> white_texture;
         Diligent::RefCntAutoPtr<Diligent::ITexture> normal_fallback_texture;
-        Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_map;
-        Diligent::RefCntAutoPtr<Diligent::ITextureView> shadow_map_srv;
-        std::array<Diligent::RefCntAutoPtr<Diligent::ITextureView>,
-                   directional_shadow_cascade_count> shadow_map_dsvs;
+        Diligent::RefCntAutoPtr<Diligent::ITexture> shadow_fallback_texture;
         Diligent::RefCntAutoPtr<Diligent::ISampler> shadow_sampler;
         Diligent::RefCntAutoPtr<Diligent::ITexture> environment_map;
         Diligent::RefCntAutoPtr<Diligent::ITextureView> environment_map_srv;
@@ -114,13 +111,15 @@ namespace Wesd::rendering
             Diligent::IPipelineState* p_shadow_pipeline,
             const assets::CpuStaticScene& p_scene,
             const RenderSceneData& p_render_data,
-            bool p_shadows_enabled,
             const std::optional<std::filesystem::path>& p_environment_map_path,
             std::uint64_t& r_texture_upload_bytes,
             std::string& r_diagnostic);
         bool update_instances(
             Diligent::IDeviceContext* p_context,
             const std::vector<RenderInstance>& p_instances,
+            std::string& r_diagnostic);
+        bool bind_shadow_map(
+            Diligent::ITextureView* p_shadow_map,
             std::string& r_diagnostic);
 
         SceneGpuResources& resources();

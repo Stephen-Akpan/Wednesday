@@ -82,6 +82,11 @@ namespace Wesd
         return m_running;
     }
 
+    bool Project::requires_display() const noexcept
+    {
+        return false;
+    }
+
     bool Project::run_frame(float p_delta)
     {
         if (!std::isfinite(p_delta) || p_delta < 0.0f)
@@ -111,6 +116,18 @@ namespace Wesd
     const ProjectConfig& Project::configuration() const noexcept
     {
         return m_config;
+    }
+
+    DisplayManager& Project::display()
+    {
+        if (m_display == nullptr)
+            throw std::logic_error("project does not have an application display");
+        return *m_display;
+    }
+
+    void Project::set_display(DisplayManager* p_display) noexcept
+    {
+        m_display = p_display;
     }
 
     void Project::set_static_scene_loader(

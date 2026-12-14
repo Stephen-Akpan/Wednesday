@@ -19,6 +19,7 @@ namespace Wesd::rendering
     struct RenderFrameUpdateResult
     {
         bool updated = false;
+        bool changed = false;
         std::string diagnostic;
 
         bool succeeded() const noexcept { return updated; }

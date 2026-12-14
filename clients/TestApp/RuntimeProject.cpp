@@ -88,8 +88,18 @@ namespace
             m_camera = snapshot.active_camera();
             if (!m_camera)
                 m_camera = m_renderer_options.camera;
+            int width = 0;
+            int height = 0;
+            display().framebuffer_size(width, height);
+            if (width <= 0 || height <= 0)
+            {
+                width = static_cast<int>(configuration().window_width);
+                height = static_cast<int>(configuration().window_height);
+            }
             const auto result = m_rendering_manager.initialize(
-                snapshot, m_engine.input(), m_renderer_options);
+                snapshot, display().native_window_handle(),
+                static_cast<std::uint32_t>(width),
+                static_cast<std::uint32_t>(height), m_renderer_options);
             if (result.status != Wesd::rendering::RendererStatus::Succeeded)
                 throw RuntimeProjectError(
                     result.status ==
@@ -101,31 +111,19 @@ namespace
 
         bool begin_frame(float p_delta) override
         {
-            const auto result = m_rendering_manager.begin_frame();
-            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
-            {
-                throw RuntimeProjectError(1, result.diagnostic);
-            }
-            if (!result.should_render)
-            {
-                if (m_frames_rendered == 0)
-                    throw RuntimeProjectError(
-                        1, "The interactive window closed before the first frame.");
-                request_quit();
-            }
-            if (result.should_render && m_camera)
+            if (m_camera)
             {
                 const bool capture_cursor =
                     m_engine.input().is_focused() &&
                     m_engine.input().is_mouse_button_down(Wesd::MouseButton::Right);
                 if (capture_cursor != m_cursor_captured)
                 {
-                    m_rendering_manager.set_cursor_captured(capture_cursor);
+                    display().set_cursor_captured(capture_cursor);
                     m_cursor_captured = capture_cursor;
                 }
                 m_camera_controller.update(*m_camera, m_engine.input(), p_delta);
             }
-            return result.should_render && Project::begin_frame(p_delta);
+            return Project::begin_frame(p_delta);
         }
 
         bool end_frame(float p_delta) override
@@ -143,7 +141,13 @@ namespace
                 builder.add_directional_light(light);
             builder.set_view(extracted_snapshot.view());
             const auto snapshot = std::move(builder).finish();
-            const auto result = m_rendering_manager.render_frame(snapshot);
+            int width = 0;
+            int height = 0;
+            display().framebuffer_size(width, height);
+            const auto result = m_rendering_manager.render_frame(
+                snapshot,
+                width > 0 ? static_cast<std::uint32_t>(width) : 0,
+                height > 0 ? static_cast<std::uint32_t>(height) : 0);
             if (result.status != Wesd::rendering::RendererStatus::Succeeded)
             {
                 const int exit_code =
@@ -168,6 +172,11 @@ namespace
                           << '\n';
             }
             Project::finalise();
+        }
+
+        bool requires_display() const noexcept override
+        {
+            return true;
         }
 
     private:
@@ -200,9 +209,6 @@ std::unique_ptr<Wesd::Project> create_project(Wesd::ProjectContext& p_context)
         throw std::invalid_argument("Wednesday Runtime requires a project manifest");
 
     Wesd::rendering::InteractiveSceneOptions renderer_options;
-    renderer_options.width = p_context.project_config.window_width;
-    renderer_options.height = p_context.project_config.window_height;
-    renderer_options.window_title = p_context.project_config.title;
     if (p_context.project->renderer_backend)
     {
         if (*p_context.project->renderer_backend == "vulkan")
