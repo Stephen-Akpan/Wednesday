@@ -32,6 +32,7 @@ namespace Wesd::rendering
         const std::vector<StaticMeshInstance>& static_meshes() const noexcept;
         const std::optional<Camera>& active_camera() const noexcept;
         const std::vector<DirectionalLight>& directional_lights() const noexcept;
+        const RenderView& view() const noexcept;
 
     private:
         friend class RenderFrameBuilder;
@@ -39,6 +40,7 @@ namespace Wesd::rendering
         std::vector<StaticMeshInstance> m_static_meshes;
         std::optional<Camera> m_active_camera;
         std::vector<DirectionalLight> m_directional_lights;
+        RenderView m_view;
     };
 
     class RenderFrameBuilder
@@ -47,6 +49,7 @@ namespace Wesd::rendering
         void add_static_mesh(StaticMeshInstance p_instance);
         void set_active_camera(Camera p_camera);
         void add_directional_light(DirectionalLight p_light);
+        void set_view(RenderView p_view);
         RenderFrameSnapshot finish() &&;
 
     private:

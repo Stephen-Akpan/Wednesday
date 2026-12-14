@@ -77,7 +77,13 @@ if(WEDNESDAY_BUILD_RENDERER)
         src/platform/GlfwInputAdapter.cpp
         src/platform/GlfwWindow.cpp
         src/rendering/GraphicsDevice.cpp
-        src/rendering/Renderer.cpp)
+        src/rendering/FrameCoordinator.cpp
+        src/rendering/RenderCapture.cpp
+        src/rendering/RenderingManager.cpp
+        src/rendering/SceneResourcePool.cpp
+        src/rendering/ScenePipeline.cpp
+        src/rendering/SceneRenderer.cpp
+        src/rendering/WindowSession.cpp)
     target_include_directories(wednesday_renderer
         PUBLIC include
         PRIVATE
@@ -152,6 +158,9 @@ add_executable(wednesday
     tests/WorkerPoolTests.cpp
     tests/WorldTests.cpp
 )
+if(WEDNESDAY_BUILD_RENDERER)
+    target_sources(wednesday PRIVATE tools/cli/RendererTestRunner.cpp)
+endif()
 target_link_libraries(wednesday PRIVATE wednesday_core wednesday_math)
 target_include_directories(wednesday PRIVATE tests)
 target_compile_features(wednesday PRIVATE cxx_std_20)
@@ -161,6 +170,7 @@ target_compile_definitions(wednesday PRIVATE
 if(WEDNESDAY_BUILD_RENDERER)
     target_link_libraries(wednesday PRIVATE wednesday_renderer)
     target_compile_definitions(wednesday PRIVATE WEDNESDAY_WITH_RENDERER=1)
+    target_sources(wednesday PRIVATE tests/FrameCoordinatorTests.cpp)
 endif()
 set_target_properties(wednesday PROPERTIES CXX_EXTENSIONS OFF)
 

@@ -1,11 +1,12 @@
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
 #include "wednesday/core/EngineContext.hpp"
-#include "wednesday/rendering/Renderer.hpp"
+#include "wednesday/rendering/RenderingManager.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -195,9 +196,9 @@ int main(int argc, char** argv)
     {
         Wesd::EngineContext engine({options.worker_count, 8}, std::cerr);
         ImportedScene imported = import_scene(engine, options.asset_path);
-        engine.shutdown();
         if (!imported.scene)
         {
+            engine.shutdown();
             if (imported.error)
             {
                 std::cerr << "Scene import failed [" << static_cast<int>(imported.error->code)
@@ -220,9 +221,102 @@ int main(int argc, char** argv)
             std::cout << "Frame limit: " << *options.renderer.frame_limit << '\n';
         else
             std::cout << "Controls: arrow keys orbit, -/= zoom, Escape closes.\n";
-        const Wesd::rendering::RendererResult result =
-            Wesd::rendering::run_interactive_scene(*imported.scene, engine.input(),
-                                                   options.renderer);
+
+        Wesd::rendering::RenderFrameBuilder snapshot_builder;
+        snapshot_builder.add_static_mesh({imported.scene, {}});
+        for (const auto& light : options.renderer.directional_lights)
+            snapshot_builder.add_directional_light(light);
+        const auto snapshot = std::move(snapshot_builder).finish();
+
+        Wesd::rendering::RenderingManager rendering_manager;
+        Wesd::rendering::RendererResult result = rendering_manager.initialize(
+            snapshot, engine.input(), options.renderer);
+        if (result.status != Wesd::rendering::RendererStatus::Succeeded)
+        {
+            result = rendering_manager.shutdown();
+            engine.shutdown();
+            const bool unavailable =
+                result.status == Wesd::rendering::RendererStatus::EnvironmentUnavailable;
+            std::cerr << (unavailable ? "Renderer unavailable: " : "Renderer failed: ")
+                      << result.diagnostic << '\n';
+            return unavailable ? 77 : 1;
+        }
+
+        auto previous_time = std::chrono::steady_clock::now();
+        Wesd::rendering::RenderView view;
+        for (;;)
+        {
+            const auto current_time = std::chrono::steady_clock::now();
+            const float delta =
+                std::chrono::duration<float>(current_time - previous_time).count();
+            previous_time = current_time;
+            const auto frame = rendering_manager.begin_frame();
+            if (frame.status != Wesd::rendering::RendererStatus::Succeeded)
+            {
+                result.status = frame.status;
+                result.diagnostic = frame.diagnostic;
+                break;
+            }
+            if (!frame.should_render)
+                break;
+            const float yaw_direction =
+                (engine.input().is_key_down(Wesd::KeyCode::Right) ? 1.0f : 0.0f) -
+                (engine.input().is_key_down(Wesd::KeyCode::Left) ? 1.0f : 0.0f);
+            const float pitch_direction =
+                (engine.input().is_key_down(Wesd::KeyCode::Up) ? 1.0f : 0.0f) -
+                (engine.input().is_key_down(Wesd::KeyCode::Down) ? 1.0f : 0.0f);
+            const float zoom_direction =
+                (engine.input().is_key_down(Wesd::KeyCode::Minus) ||
+                         engine.input().is_key_down(Wesd::KeyCode::KeypadSubtract)
+                     ? 1.0f
+                     : 0.0f) -
+                (engine.input().is_key_down(Wesd::KeyCode::Equal) ||
+                         engine.input().is_key_down(Wesd::KeyCode::KeypadAdd)
+                     ? 1.0f
+                     : 0.0f);
+            if (yaw_direction != 0.0f || pitch_direction != 0.0f ||
+                zoom_direction != 0.0f)
+            {
+                constexpr float camera_speed = 1.2f;
+                constexpr float max_pitch = 1.4f;
+                constexpr float min_scale = 0.1f;
+                constexpr float max_scale = 10.0f;
+                constexpr float full_turn = 6.2831853072f;
+                view.yaw_radians = std::remainder(
+                    view.yaw_radians + yaw_direction * camera_speed * delta,
+                    full_turn);
+                view.pitch_radians = std::clamp(
+                    view.pitch_radians + pitch_direction * camera_speed * delta,
+                    -max_pitch, max_pitch);
+                view.orthographic_scale = std::clamp(
+                    view.orthographic_scale *
+                        std::exp(zoom_direction * camera_speed * delta),
+                    min_scale, max_scale);
+            }
+
+            Wesd::rendering::RenderFrameBuilder frame_builder;
+            for (const auto& mesh : snapshot.static_meshes())
+                frame_builder.add_static_mesh(mesh);
+            for (const auto& light : snapshot.directional_lights())
+                frame_builder.add_directional_light(light);
+            frame_builder.set_view(view);
+            result = rendering_manager.render_frame(
+                std::move(frame_builder).finish());
+            if (result.status != Wesd::rendering::RendererStatus::Succeeded ||
+                (options.renderer.frame_limit &&
+                 result.frames_rendered >= *options.renderer.frame_limit))
+                break;
+        }
+        const auto shutdown_result = rendering_manager.shutdown();
+        if (result.status == Wesd::rendering::RendererStatus::Succeeded)
+            result = shutdown_result;
+        engine.shutdown();
+        if (result.frames_rendered == 0 &&
+            result.status == Wesd::rendering::RendererStatus::Succeeded)
+        {
+            result.status = Wesd::rendering::RendererStatus::Failed;
+            result.diagnostic = "The interactive window closed before the first frame.";
+        }
         if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
             const bool unavailable =

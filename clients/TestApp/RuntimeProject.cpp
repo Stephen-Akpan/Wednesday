@@ -2,12 +2,14 @@
 
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "wednesday/assets/GltfStaticSceneImporter.hpp"
-#include "wednesday/rendering/Renderer.hpp"
+#include "wednesday/rendering/RenderingManager.hpp"
+#include "wednesday/rendering/FreeLookCameraController.hpp"
 #include "wednesday/scene/RenderNodes.hpp"
 
 #include <chrono>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -71,46 +73,77 @@ namespace
         RuntimeProject(
             Wesd::ProjectContext& p_context,
             Wesd::ProjectConfig p_config,
-            Wesd::rendering::InteractiveSceneOptions p_renderer_options,
-            std::size_t p_frame_limit)
+            Wesd::rendering::InteractiveSceneOptions p_renderer_options)
             : Project(std::move(p_config)),
               m_engine(p_context.engine),
               m_renderer_options(std::move(p_renderer_options))
         {
-            if (p_frame_limit != 0)
-                m_renderer_options.frame_limit = p_frame_limit;
-            m_renderer_options.frame_update = [this](float p_delta)
-            {
-                if (!Project::process(p_delta))
-                    return false;
-                scene_host().process(p_delta);
-                return is_running();
-            };
-            m_renderer_options.frame_snapshot = [this]()
-            {
-                return Wesd::rendering::extract_render_frame(
-                    scene_host().active_world());
-            };
         }
 
         void initialise() override
         {
             Project::initialise();
-            (void)Wesd::rendering::extract_render_frame(
+            const auto snapshot = Wesd::rendering::extract_render_frame(
                 scene_host().active_world());
+            m_camera = snapshot.active_camera();
+            if (!m_camera)
+                m_camera = m_renderer_options.camera;
+            const auto result = m_rendering_manager.initialize(
+                snapshot, m_engine.input(), m_renderer_options);
+            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
+                throw RuntimeProjectError(
+                    result.status ==
+                            Wesd::rendering::RendererStatus::EnvironmentUnavailable
+                        ? 77
+                        : 1,
+                    result.diagnostic);
         }
 
-        bool process(float) override
+        bool begin_frame(float p_delta) override
         {
-            if (m_renderer_started)
-                return false;
-            m_renderer_started = true;
-            const Wesd::rendering::RendererResult result =
-                Wesd::rendering::run_interactive_scene(
-                    Wesd::rendering::extract_render_frame(
-                        scene_host().active_world()),
-                    m_engine.input(),
-                    m_renderer_options);
+            const auto result = m_rendering_manager.begin_frame();
+            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
+            {
+                throw RuntimeProjectError(1, result.diagnostic);
+            }
+            if (!result.should_render)
+            {
+                if (m_frames_rendered == 0)
+                    throw RuntimeProjectError(
+                        1, "The interactive window closed before the first frame.");
+                request_quit();
+            }
+            if (result.should_render && m_camera)
+            {
+                const bool capture_cursor =
+                    m_engine.input().is_focused() &&
+                    m_engine.input().is_mouse_button_down(Wesd::MouseButton::Right);
+                if (capture_cursor != m_cursor_captured)
+                {
+                    m_rendering_manager.set_cursor_captured(capture_cursor);
+                    m_cursor_captured = capture_cursor;
+                }
+                m_camera_controller.update(*m_camera, m_engine.input(), p_delta);
+            }
+            return result.should_render && Project::begin_frame(p_delta);
+        }
+
+        bool end_frame(float p_delta) override
+        {
+            const auto extracted_snapshot = Wesd::rendering::extract_render_frame(
+                scene_host().active_world());
+            Wesd::rendering::RenderFrameBuilder builder;
+            for (const auto& mesh : extracted_snapshot.static_meshes())
+                builder.add_static_mesh(mesh);
+            if (m_camera)
+                builder.set_active_camera(*m_camera);
+            else if (extracted_snapshot.active_camera())
+                builder.set_active_camera(*extracted_snapshot.active_camera());
+            for (const auto& light : extracted_snapshot.directional_lights())
+                builder.add_directional_light(light);
+            builder.set_view(extracted_snapshot.view());
+            const auto snapshot = std::move(builder).finish();
+            const auto result = m_rendering_manager.render_frame(snapshot);
             if (result.status != Wesd::rendering::RendererStatus::Succeeded)
             {
                 const int exit_code =
@@ -120,18 +153,31 @@ namespace
                         : 1;
                 throw RuntimeProjectError(exit_code, result.diagnostic);
             }
-            std::cout << "Frames rendered: " << result.frames_rendered
-                      << "; Draws: " << result.indexed_draws
-                      << "; Shadow draws: " << result.shadow_indexed_draws
-                      << '\n';
-            request_quit();
-            return false;
+            m_frames_rendered = result.frames_rendered;
+            return Project::end_frame(p_delta);
+        }
+
+        void finalise() override
+        {
+            const auto result = m_rendering_manager.shutdown();
+            if (result.status == Wesd::rendering::RendererStatus::Succeeded)
+            {
+                std::cout << "Frames rendered: " << result.frames_rendered
+                          << "; Draws: " << result.indexed_draws
+                          << "; Shadow draws: " << result.shadow_indexed_draws
+                          << '\n';
+            }
+            Project::finalise();
         }
 
     private:
         Wesd::EngineContext& m_engine;
         Wesd::rendering::InteractiveSceneOptions m_renderer_options;
-        bool m_renderer_started = false;
+        Wesd::rendering::RenderingManager m_rendering_manager;
+        std::optional<Wesd::rendering::Camera> m_camera;
+        Wesd::rendering::FreeLookCameraController m_camera_controller;
+        bool m_cursor_captured = false;
+        std::size_t m_frames_rendered = 0;
     };
 }
 
@@ -170,8 +216,7 @@ std::unique_ptr<Wesd::Project> create_project(Wesd::ProjectContext& p_context)
         renderer_options.vsync = *p_context.project->renderer_vsync;
 
     auto project = std::make_unique<RuntimeProject>(
-        p_context, p_context.project_config, std::move(renderer_options),
-        p_context.frame_limit);
+        p_context, p_context.project_config, std::move(renderer_options));
     project->set_static_scene_loader(
         [&engine = p_context.engine](
             const std::filesystem::path& p_asset_path)

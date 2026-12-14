@@ -30,7 +30,9 @@ namespace Wesd
         Project& operator=(const Project&) = delete;
 
         virtual void initialise();
+        virtual bool begin_frame(float p_delta);
         virtual bool process(float p_delta);
+        virtual bool end_frame(float p_delta);
         virtual void finalise();
 
         const ProjectConfig& configuration() const noexcept;

@@ -4,7 +4,8 @@
 #include "wednesday/application/Project.hpp"
 #include "wednesday/core/EngineContext.hpp"
 #include "wednesday/math/Scalar.hpp"
-#include "wednesday/rendering/Renderer.hpp"
+#include "wednesday/rendering/RenderingManager.hpp"
+#include "wednesday/rendering/FreeLookCameraController.hpp"
 #include "wednesday/scene/RenderNodes.hpp"
 #include "wednesday/rendering/RenderWorld.hpp"
 
@@ -500,15 +501,6 @@ namespace
               m_renderer_options(std::move(p_renderer_options)),
               m_renderer_result(r_renderer_result)
         {
-            m_renderer_options.frame_limit = p_frame_limit;
-            m_renderer_options.free_look_camera = true;
-            m_renderer_options.frame_update =
-                [this](float p_delta) { return process_render_frame(p_delta); };
-            m_renderer_options.frame_snapshot = [this]()
-            {
-                return Wesd::rendering::extract_render_frame(
-                    scene_host().active_world());
-            };
         }
 
         void initialise() override
@@ -562,6 +554,7 @@ namespace
             auto camera = std::make_unique<Wesd::scene::CameraNode>("Camera");
             const Wesd::rendering::Camera& source_camera =
                 *m_renderer_options.camera;
+            m_camera = source_camera;
             camera->set_perspective(
                 source_camera.vertical_fov_radians(),
                 source_camera.near_clip(),
@@ -574,6 +567,7 @@ namespace
                 },
                 source_camera.position()
             });
+            m_camera_node = camera.get();
             world->add_child(world->root(), std::move(camera));
 
             for (std::size_t index = 0;
@@ -596,26 +590,7 @@ namespace
             Wesd::Project::initialise();
             m_render_snapshot =
                 Wesd::rendering::extract_render_frame(scene_host().active_world());
-        }
-
-    private:
-        bool process_render_frame(float p_delta)
-        {
-            if (!Wesd::Project::process(p_delta))
-                return false;
-            scene_host().process(p_delta);
-            ++m_frames_processed;
-            if (m_frame_limit && m_frames_processed >= *m_frame_limit)
-                request_quit();
-            return is_running();
-        }
-
-        bool process(float) override
-        {
-            if (m_renderer_started)
-                return false;
-            m_renderer_started = true;
-            m_renderer_result = Wesd::rendering::run_interactive_scene(
+            m_renderer_result = m_rendering_manager.initialize(
                 m_render_snapshot, m_engine.input(), m_renderer_options);
             if (m_renderer_result.status !=
                 Wesd::rendering::RendererStatus::Succeeded)
@@ -623,8 +598,72 @@ namespace
                 throw TestAppRendererError(
                     m_renderer_result.status, m_renderer_result.diagnostic);
             }
-            request_quit();
-            return false;
+        }
+
+    private:
+        bool begin_frame(float p_delta) override
+        {
+            const auto result = m_rendering_manager.begin_frame();
+            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
+            {
+                m_renderer_result.status = result.status;
+                m_renderer_result.diagnostic = result.diagnostic;
+                throw TestAppRendererError(result.status, result.diagnostic);
+            }
+            if (!result.should_render && m_frames_processed == 0)
+            {
+                m_renderer_result.status =
+                    Wesd::rendering::RendererStatus::Failed;
+                m_renderer_result.diagnostic =
+                    "The interactive window closed before the first frame.";
+                throw TestAppRendererError(
+                    m_renderer_result.status, m_renderer_result.diagnostic);
+            }
+            if (!result.should_render)
+                request_quit();
+            if (result.should_render && m_camera && m_camera_node)
+            {
+                const bool capture_cursor =
+                    m_engine.input().is_focused() &&
+                    m_engine.input().is_mouse_button_down(Wesd::MouseButton::Right);
+                if (capture_cursor != m_cursor_captured)
+                {
+                    m_rendering_manager.set_cursor_captured(capture_cursor);
+                    m_cursor_captured = capture_cursor;
+                }
+                if (m_camera_controller.update(
+                        *m_camera, m_engine.input(), p_delta))
+                {
+                    m_camera_node->set_local_transform({
+                        {m_camera->right(), m_camera->up(), -m_camera->forward()},
+                        m_camera->position()
+                    });
+                }
+            }
+            return result.should_render && Wesd::Project::begin_frame(p_delta);
+        }
+
+        bool end_frame(float p_delta) override
+        {
+            m_render_snapshot =
+                Wesd::rendering::extract_render_frame(scene_host().active_world());
+            m_renderer_result = m_rendering_manager.render_frame(m_render_snapshot);
+            if (m_renderer_result.status !=
+                Wesd::rendering::RendererStatus::Succeeded)
+            {
+                throw TestAppRendererError(
+                    m_renderer_result.status, m_renderer_result.diagnostic);
+            }
+            ++m_frames_processed;
+            if (m_frame_limit && m_frames_processed >= *m_frame_limit)
+                request_quit();
+            return Wesd::Project::end_frame(p_delta);
+        }
+
+        void finalise() override
+        {
+            m_renderer_result = m_rendering_manager.shutdown();
+            Wesd::Project::finalise();
         }
 
         Wesd::EngineContext& m_engine;
@@ -636,8 +675,12 @@ namespace
         Wesd::rendering::InteractiveSceneOptions m_renderer_options;
         Wesd::rendering::RendererResult& m_renderer_result;
         Wesd::rendering::RenderFrameSnapshot m_render_snapshot;
+        Wesd::rendering::RenderingManager m_rendering_manager;
+        std::optional<Wesd::rendering::Camera> m_camera;
+        Wesd::rendering::FreeLookCameraController m_camera_controller;
+        Wesd::scene::CameraNode* m_camera_node = nullptr;
+        bool m_cursor_captured = false;
         std::size_t m_frames_processed = 0;
-        bool m_renderer_started = false;
     };
 
     bool parse_options(int argc, char** argv, AppOptions& r_options)
@@ -906,7 +949,6 @@ int main(int argc, char** argv)
         options.renderer.directional_lights.front().casts_shadows = true;
         if (!options.shadow_capture_directory.empty())
             options.renderer.shadow_capture_directory = options.shadow_capture_directory;
-        options.renderer.free_look_camera = true;
         Wesd::ProjectConfig project_config;
         project_config.title = "TestApp";
         project_config.window_width = options.renderer.width;

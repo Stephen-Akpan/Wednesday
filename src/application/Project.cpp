@@ -70,15 +70,29 @@ namespace Wesd
         return m_running;
     }
 
+    bool Project::begin_frame(float p_delta)
+    {
+        (void)p_delta;
+        return m_running;
+    }
+
+    bool Project::end_frame(float p_delta)
+    {
+        (void)p_delta;
+        return m_running;
+    }
+
     bool Project::run_frame(float p_delta)
     {
         if (!std::isfinite(p_delta) || p_delta < 0.0f)
             throw std::invalid_argument("project process delta must be finite and non-negative");
 
-        if (!process(p_delta))
+        if (!begin_frame(p_delta) || !process(p_delta))
             return false;
         if (m_scene_host)
             m_scene_host->process(p_delta);
+        if (!end_frame(p_delta))
+            return false;
         return is_running();
     }
 

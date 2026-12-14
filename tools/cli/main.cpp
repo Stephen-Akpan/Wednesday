@@ -7,7 +7,7 @@
 #include "wednesday/serialization/SceneSerializer.hpp"
 
 #if defined(WEDNESDAY_WITH_RENDERER)
-#    include "wednesday/rendering/Renderer.hpp"
+#    include "RendererTestRunner.hpp"
 #endif
 
 #include <algorithm>
@@ -490,9 +490,10 @@ namespace
             }
         }
 
-        const Wesd::rendering::RendererResult result = imported
-            ? Wesd::rendering::run_scene_frames(*imported->scene, options)
-            : Wesd::rendering::run_clear_frames(options);
+        Wesd::rendering::RendererTestRunner test_runner;
+        const Wesd::rendering::RendererTestResult result = imported
+            ? test_runner.run_scene_frames(imported->scene, options)
+            : test_runner.run_clear_frames(options);
         if (result.status != Wesd::rendering::RendererStatus::Succeeded)
         {
             const bool unavailable =

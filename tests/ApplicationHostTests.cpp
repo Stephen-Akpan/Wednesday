@@ -5,6 +5,7 @@
 
 #include "wednesday/scene/World.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <filesystem>
@@ -147,6 +148,41 @@ namespace Wesd::tests
             std::filesystem::path m_scene_path;
         };
 
+        class FrameHookProject final : public Project
+        {
+        public:
+            explicit FrameHookProject(std::vector<std::string>& r_events)
+                : Project(ProjectConfig{}), m_events(r_events)
+            {
+                auto world = std::make_unique<scene::World>();
+                world->add_child(
+                    world->root(),
+                    std::make_unique<TracingNode>("node", m_events));
+                set_initial_world(std::move(world));
+            }
+
+            bool begin_frame(float p_delta) override
+            {
+                m_events.push_back("begin");
+                return Project::begin_frame(p_delta);
+            }
+
+            bool process(float p_delta) override
+            {
+                m_events.push_back("process");
+                return Project::process(p_delta);
+            }
+
+            bool end_frame(float p_delta) override
+            {
+                m_events.push_back("end");
+                return Project::end_frame(p_delta);
+            }
+
+        private:
+            std::vector<std::string>& m_events;
+        };
+
         void application_host_runs_bounded_project_lifecycle(const TestOptions&)
         {
             std::size_t initializations = 0;
@@ -169,6 +205,27 @@ namespace Wesd::tests
                 "application host did not execute the exact project lifecycle");
             require(host.engine().is_shutdown(),
                 "application host did not shut down its engine context");
+        }
+
+        void application_host_orders_frame_hooks_around_scene_processing(
+            const TestOptions&)
+        {
+            std::vector<std::string> events;
+            std::ostringstream log_output;
+            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            host.run(
+                [&events](ProjectContext&)
+                {
+                    return std::make_unique<FrameHookProject>(events);
+                });
+
+            const auto begin = std::find(events.begin(), events.end(), "begin");
+            const auto process = std::find(events.begin(), events.end(), "process");
+            const auto node_process =
+                std::find(events.begin(), events.end(), "node:process:start");
+            const auto end = std::find(events.begin(), events.end(), "end");
+            require(begin < process && process < node_process && node_process < end,
+                "application host did not bracket scene processing with frame hooks");
         }
 
         void application_host_finalizes_after_project_failure(const TestOptions&)
@@ -453,6 +510,8 @@ namespace Wesd::tests
     {
         r_tests.push_back({ "application", "bounded-lifecycle",
             application_host_runs_bounded_project_lifecycle });
+        r_tests.push_back({ "application", "frame-hook-order",
+            application_host_orders_frame_hooks_around_scene_processing });
         r_tests.push_back({ "application", "failure-cleanup",
             application_host_finalizes_after_project_failure });
         r_tests.push_back({ "application", "missing-factory",

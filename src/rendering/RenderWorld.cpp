@@ -25,6 +25,11 @@ namespace Wesd::rendering
         return m_directional_lights;
     }
 
+    const RenderView& RenderFrameSnapshot::view() const noexcept
+    {
+        return m_view;
+    }
+
     void RenderFrameBuilder::add_static_mesh(StaticMeshInstance p_instance)
     {
         if (!p_instance.scene)
@@ -50,6 +55,11 @@ namespace Wesd::rendering
     void RenderFrameBuilder::add_directional_light(DirectionalLight p_light)
     {
         m_snapshot.m_directional_lights.push_back(std::move(p_light));
+    }
+
+    void RenderFrameBuilder::set_view(RenderView p_view)
+    {
+        m_snapshot.m_view = std::move(p_view);
     }
 
     RenderFrameSnapshot RenderFrameBuilder::finish() &&

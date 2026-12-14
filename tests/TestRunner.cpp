@@ -20,6 +20,9 @@ namespace Wesd::tests
     void register_serialization_tests(std::vector<TestCase>& r_tests);
     void register_world_tests(std::vector<TestCase>& r_tests);
     void register_worker_pool_tests(std::vector<TestCase>& r_tests);
+#if defined(WEDNESDAY_WITH_RENDERER)
+    void register_frame_coordinator_tests(std::vector<TestCase>& r_tests);
+#endif
 
     std::vector<TestCase> make_test_cases()
     {
@@ -38,6 +41,9 @@ namespace Wesd::tests
         register_serialization_tests(tests);
         register_world_tests(tests);
         register_worker_pool_tests(tests);
+#if defined(WEDNESDAY_WITH_RENDERER)
+        register_frame_coordinator_tests(tests);
+#endif
         return tests;
     }
 
