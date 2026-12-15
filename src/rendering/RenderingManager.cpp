@@ -5,6 +5,7 @@
 #include "wednesday/assets/AssetPipeline.hpp"
 #include "GraphicsDevice.hpp"
 #include "FrameCoordinator.hpp"
+#include "GpuTimestampProfiler.hpp"
 #include "SceneRenderer.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -75,6 +77,10 @@ namespace Wesd::rendering
                 ? m_scene_renderer->instance_upload_bytes()
                 : 0;
         }
+        std::uint64_t test_cpu_render_work_microseconds() const
+        {
+            return m_test_cpu_render_work_microseconds;
+        }
         std::uint64_t test_scene_preparation_microseconds() const
         {
             return m_test_scene_preparation_microseconds;
@@ -90,6 +96,36 @@ namespace Wesd::rendering
         std::uint64_t test_texture_upload_bytes() const
         {
             return m_test_texture_upload_bytes;
+        }
+        const CpuPassTimings& test_cpu_pass_timings() const
+        {
+            return m_test_cpu_pass_timings;
+        }
+        std::vector<GpuTimingSample> test_take_gpu_timing_samples()
+        {
+            std::vector<GpuTimingSample> samples;
+            samples.swap(m_test_gpu_completed_samples);
+            return samples;
+        }
+        GpuTimingAvailability test_gpu_timing_availability() const
+        {
+            return m_test_gpu_availability;
+        }
+        const std::string& test_gpu_timing_diagnostic() const
+        {
+            return m_test_gpu_diagnostic;
+        }
+        std::size_t test_gpu_pending_samples() const
+        {
+            return m_test_gpu_pending_samples;
+        }
+        std::size_t test_gpu_dropped_frames() const
+        {
+            return m_test_gpu_dropped_frames;
+        }
+        std::size_t test_gpu_invalid_samples() const
+        {
+            return m_test_gpu_invalid_samples;
         }
 
         RendererResult initialize(
@@ -111,8 +147,17 @@ namespace Wesd::rendering
             m_result = {};
             m_test_scene_preparation_microseconds = 0;
             m_test_cpu_submission_microseconds = 0;
+            m_test_cpu_render_work_microseconds = 0;
             m_test_geometry_upload_bytes = 0;
             m_test_texture_upload_bytes = 0;
+            m_test_cpu_pass_timings = {};
+            m_test_gpu_completed_samples.clear();
+            m_test_gpu_availability = GpuTimingAvailability::NotRequested;
+            m_test_gpu_diagnostic.clear();
+            m_test_gpu_pending_samples = 0;
+            m_test_gpu_dropped_frames = 0;
+            m_test_gpu_invalid_samples = 0;
+            m_gpu_profiler.reset();
             m_options = p_options;
             if (p_width == 0 || p_height == 0 ||
                 p_width > static_cast<std::uint32_t>(INT_MAX) ||
@@ -188,6 +233,12 @@ namespace Wesd::rendering
                 m_result.status = RendererStatus::EnvironmentUnavailable;
                 return m_result;
             }
+            if (m_test_metrics_enabled)
+            {
+                m_gpu_profiler.initialize(m_graphics_device->device());
+                m_test_gpu_availability = m_gpu_profiler.availability();
+                m_test_gpu_diagnostic = m_gpu_profiler.diagnostic();
+            }
             m_scene_renderer = std::make_unique<SceneRenderer>();
             if (!m_scene_renderer->initialize(
                     *m_graphics_device, m_result.diagnostic))
@@ -251,6 +302,11 @@ namespace Wesd::rendering
                 return fail_frame(
                     "Framebuffer dimensions exceed the supported graphics API limits.");
 
+            m_test_cpu_render_work_microseconds = 0;
+            m_test_cpu_pass_timings = {};
+            const auto render_work_start = m_test_metrics_enabled
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
             const auto& initial_meshes = m_initial_snapshot->static_meshes();
             const auto& current_meshes = p_snapshot.static_meshes();
             if (initial_meshes.size() != current_meshes.size())
@@ -324,13 +380,35 @@ namespace Wesd::rendering
                 ? std::chrono::steady_clock::now()
                 : std::chrono::steady_clock::time_point{};
             SceneDrawCounts frame_counts;
+            const GpuFrameToken gpu_frame_token = m_test_metrics_enabled
+                ? m_gpu_profiler.begin_frame(
+                      m_graphics_device->context(),
+                      static_cast<std::uint64_t>(m_result.frames_rendered + 1))
+                : GpuFrameToken{};
             if (!m_scene_renderer->render_frame(
                     *m_graphics_device, *m_frame_coordinator, m_scene,
                     m_has_scene, m_directional_lights, m_view,
                     m_camera ? &*m_camera : nullptr,
-                    m_shadow_direction.has_value(), frame_counts,
+                    m_shadow_direction.has_value(), m_test_metrics_enabled,
+                    m_test_metrics_enabled ? &m_gpu_profiler : nullptr,
+                    gpu_frame_token, frame_counts,
                     m_result.diagnostic))
+            {
+                if (m_test_metrics_enabled)
+                {
+                    m_gpu_profiler.finish_frame(
+                        m_graphics_device->context(), gpu_frame_token);
+                    m_test_cpu_pass_timings = frame_counts.pass_timings;
+                    collect_gpu_samples();
+                }
                 return fail_frame(m_result.diagnostic);
+            }
+            if (m_test_metrics_enabled)
+            {
+                m_gpu_profiler.finish_frame(
+                    m_graphics_device->context(), gpu_frame_token);
+                m_test_cpu_pass_timings = frame_counts.pass_timings;
+            }
             if (m_test_metrics_enabled)
                 m_test_cpu_submission_microseconds =
                     static_cast<std::uint64_t>(
@@ -342,6 +420,12 @@ namespace Wesd::rendering
                 frame_counts.transparent_indexed_draws;
             m_result.shadow_indexed_draws += frame_counts.shadow_indexed_draws;
             m_result.instances_submitted += frame_counts.instances_submitted;
+            if (m_test_metrics_enabled)
+                m_test_cpu_render_work_microseconds =
+                    static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() -
+                            render_work_start).count());
             if (m_options.shadow_capture_directory &&
                 !m_shadow_capture_completed)
             {
@@ -354,7 +438,13 @@ namespace Wesd::rendering
                 m_shadow_capture_completed = true;
             }
             if (!m_graphics_device->present(m_options.vsync, m_result.diagnostic))
+            {
+                if (m_test_metrics_enabled)
+                    collect_gpu_samples();
                 return fail_frame(m_result.diagnostic);
+            }
+            if (m_test_metrics_enabled)
+                collect_gpu_samples();
             ++m_result.frames_rendered;
             m_result.status = RendererStatus::Succeeded;
             return m_result;
@@ -364,6 +454,19 @@ namespace Wesd::rendering
         {
             if (m_graphics_device)
                 m_graphics_device->flush();
+            if (m_test_metrics_enabled)
+            {
+                collect_gpu_samples();
+                m_test_gpu_availability = m_gpu_profiler.availability();
+                m_test_gpu_diagnostic = m_gpu_profiler.diagnostic();
+                m_test_gpu_pending_samples =
+                    m_gpu_profiler.pending_sample_count();
+                m_test_gpu_dropped_frames =
+                    m_gpu_profiler.dropped_frame_count();
+                m_test_gpu_invalid_samples =
+                    m_gpu_profiler.invalid_sample_count();
+            }
+            m_gpu_profiler.reset();
             m_scene_renderer.reset();
             m_graphics_device.reset();
             m_frame_coordinator.reset();
@@ -383,6 +486,17 @@ namespace Wesd::rendering
         }
 
     private:
+        void collect_gpu_samples()
+        {
+            m_gpu_profiler.poll_ready();
+            std::vector<GpuTimingSample> completed =
+                m_gpu_profiler.take_completed_samples();
+            m_test_gpu_completed_samples.insert(
+                m_test_gpu_completed_samples.end(),
+                std::make_move_iterator(completed.begin()),
+                std::make_move_iterator(completed.end()));
+        }
+
         void update_shadow_direction()
         {
             const auto shadow_light = std::find_if(
@@ -411,6 +525,7 @@ namespace Wesd::rendering
         std::unique_ptr<FrameCoordinator> m_frame_coordinator;
         std::unique_ptr<GraphicsDevice> m_graphics_device;
         std::unique_ptr<SceneRenderer> m_scene_renderer;
+        GpuTimestampProfiler m_gpu_profiler;
         std::optional<RenderFrameSnapshot> m_initial_snapshot;
         assets::CpuStaticScene m_scene;
         std::optional<Camera> m_camera;
@@ -428,8 +543,17 @@ namespace Wesd::rendering
         bool m_test_metrics_enabled = false;
         std::uint64_t m_test_scene_preparation_microseconds = 0;
         std::uint64_t m_test_cpu_submission_microseconds = 0;
+        std::uint64_t m_test_cpu_render_work_microseconds = 0;
         std::uint64_t m_test_geometry_upload_bytes = 0;
         std::uint64_t m_test_texture_upload_bytes = 0;
+        CpuPassTimings m_test_cpu_pass_timings;
+        std::vector<GpuTimingSample> m_test_gpu_completed_samples;
+        GpuTimingAvailability m_test_gpu_availability =
+            GpuTimingAvailability::NotRequested;
+        std::string m_test_gpu_diagnostic;
+        std::size_t m_test_gpu_pending_samples = 0;
+        std::size_t m_test_gpu_dropped_frames = 0;
+        std::size_t m_test_gpu_invalid_samples = 0;
         bool m_active = false;
     };
 
@@ -490,6 +614,11 @@ namespace Wesd::rendering
         return m_impl->test_instance_upload_bytes();
     }
 
+    std::uint64_t RenderingManager::test_cpu_render_work_microseconds() const
+    {
+        return m_impl->test_cpu_render_work_microseconds();
+    }
+
     std::uint64_t RenderingManager::test_scene_preparation_microseconds() const
     {
         return m_impl->test_scene_preparation_microseconds();
@@ -508,6 +637,43 @@ namespace Wesd::rendering
     std::uint64_t RenderingManager::test_texture_upload_bytes() const
     {
         return m_impl->test_texture_upload_bytes();
+    }
+
+    const CpuPassTimings& RenderingManager::test_cpu_pass_timings() const
+    {
+        return m_impl->test_cpu_pass_timings();
+    }
+
+    std::vector<GpuTimingSample>
+    RenderingManager::test_take_gpu_timing_samples()
+    {
+        return m_impl->test_take_gpu_timing_samples();
+    }
+
+    GpuTimingAvailability
+    RenderingManager::test_gpu_timing_availability() const
+    {
+        return m_impl->test_gpu_timing_availability();
+    }
+
+    const std::string& RenderingManager::test_gpu_timing_diagnostic() const
+    {
+        return m_impl->test_gpu_timing_diagnostic();
+    }
+
+    std::size_t RenderingManager::test_gpu_pending_samples() const
+    {
+        return m_impl->test_gpu_pending_samples();
+    }
+
+    std::size_t RenderingManager::test_gpu_dropped_frames() const
+    {
+        return m_impl->test_gpu_dropped_frames();
+    }
+
+    std::size_t RenderingManager::test_gpu_invalid_samples() const
+    {
+        return m_impl->test_gpu_invalid_samples();
     }
 
 } // namespace Wesd::rendering

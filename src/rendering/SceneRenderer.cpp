@@ -6,10 +6,42 @@
 
 #include "Graphics/GraphicsTools/interface/MapHelper.hpp"
 
+#include <chrono>
+
 namespace Wesd::rendering
 {
     namespace
     {
+        template <typename Callback>
+        bool run_profiled_pass(
+            const SceneDrawFrame& p_frame,
+            RenderTimingScope p_scope,
+            Callback&& p_callback)
+        {
+            const auto start = p_frame.collect_cpu_timings
+                ? std::chrono::steady_clock::now()
+                : std::chrono::steady_clock::time_point{};
+            if (p_frame.gpu_profiler != nullptr)
+                p_frame.gpu_profiler->begin_scope(
+                    p_frame.context, p_frame.gpu_frame_token, p_scope);
+
+            const bool succeeded = p_callback();
+
+            if (p_frame.gpu_profiler != nullptr)
+                p_frame.gpu_profiler->end_scope(
+                    p_frame.context, p_frame.gpu_frame_token, p_scope);
+            if (p_frame.collect_cpu_timings && p_frame.pass_timings != nullptr)
+            {
+                const std::size_t index = static_cast<std::size_t>(p_scope);
+                p_frame.pass_timings->microseconds[index] =
+                    static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - start).count());
+                p_frame.pass_timings->executed[index] = true;
+            }
+            return succeeded;
+        }
+
         bool update_shadow_constants(
             Diligent::IDeviceContext* p_context,
             Diligent::IBuffer* p_buffer,
@@ -279,6 +311,9 @@ namespace Wesd::rendering
         const RenderView& p_view,
         const Camera* p_camera,
         bool p_shadows_enabled,
+        bool p_collect_cpu_timings,
+        GpuTimestampProfiler* p_gpu_profiler,
+        GpuFrameToken p_gpu_frame_token,
         SceneDrawCounts& r_counts,
         std::string& r_diagnostic)
     {
@@ -347,7 +382,11 @@ namespace Wesd::rendering
             &m_batches,
             &m_shadow_cascades,
             &m_transparent_draws,
-            p_shadows_enabled};
+            p_shadows_enabled,
+            p_collect_cpu_timings,
+            p_gpu_profiler,
+            p_gpu_frame_token,
+            &r_counts.pass_timings};
         const bool passes_registered = p_has_scene
             ? add_render_passes(
                   r_frame_coordinator, draw_frame, resources,
@@ -355,9 +394,32 @@ namespace Wesd::rendering
             : add_clear_pass(
                   r_frame_coordinator, draw_frame,
                   resources.color_target, r_diagnostic);
-        return passes_registered && r_frame_coordinator.execute(
+        if (!passes_registered)
+            return false;
+
+        const auto graph_start = p_collect_cpu_timings
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        if (p_gpu_profiler != nullptr)
+            p_gpu_profiler->begin_scope(
+                context, p_gpu_frame_token, RenderTimingScope::FrameGraph);
+        const bool succeeded = r_frame_coordinator.execute(
             r_device, swap_chain_description.Width,
             swap_chain_description.Height, r_diagnostic);
+        if (p_gpu_profiler != nullptr)
+            p_gpu_profiler->end_scope(
+                context, p_gpu_frame_token, RenderTimingScope::FrameGraph);
+        if (p_collect_cpu_timings)
+        {
+            const std::size_t index =
+                static_cast<std::size_t>(RenderTimingScope::FrameGraph);
+            r_counts.pass_timings.microseconds[index] =
+                static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - graph_start).count());
+            r_counts.pass_timings.executed[index] = true;
+        }
+        return succeeded;
     }
 
     bool SceneRenderer::capture_frame(
@@ -422,16 +484,24 @@ namespace Wesd::rendering
                         const PassExecutionContext& p_context,
                         std::string& r_pass_diagnostic)
                     {
-                        SceneDrawFrame frame = p_frame;
-                        for (std::size_t cascade = 0;
-                             cascade < frame.shadow_map_dsvs.size(); ++cascade)
-                        {
-                            frame.shadow_map_dsvs[cascade] = p_context.view(
-                                p_resources.shadow_map,
-                                Diligent::TEXTURE_VIEW_DEPTH_STENCIL,
-                                static_cast<std::uint32_t>(cascade));
-                        }
-                        return draw_shadow_pass(frame, r_counts, r_pass_diagnostic);
+                        return run_profiled_pass(
+                            p_frame, RenderTimingScope::Shadow,
+                            [&]
+                            {
+                                SceneDrawFrame frame = p_frame;
+                                for (std::size_t cascade = 0;
+                                     cascade < frame.shadow_map_dsvs.size();
+                                     ++cascade)
+                                {
+                                    frame.shadow_map_dsvs[cascade] =
+                                        p_context.view(
+                                            p_resources.shadow_map,
+                                            Diligent::TEXTURE_VIEW_DEPTH_STENCIL,
+                                            static_cast<std::uint32_t>(cascade));
+                                }
+                                return draw_shadow_pass(
+                                    frame, r_counts, r_pass_diagnostic);
+                            });
                     },
                     r_diagnostic))
                 return false;
@@ -450,25 +520,31 @@ namespace Wesd::rendering
                     const PassExecutionContext& p_context,
                     std::string& r_pass_diagnostic)
                 {
-                    SceneDrawFrame frame = p_frame;
-                    frame.back_buffer = p_context.view(
-                        p_resources.color_target,
-                        Diligent::TEXTURE_VIEW_RENDER_TARGET);
-                    frame.depth_buffer = p_context.view(
-                        p_resources.depth_target,
-                        Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
-                    if (p_frame.shadows_enabled)
-                    {
-                        frame.shadow_map_srv = p_context.view(
-                            p_resources.shadow_map,
-                            Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-                        if (!m_resource_pool.bind_shadow_map(
-                                frame.shadow_map_srv, r_pass_diagnostic))
-                            return false;
-                    }
-                    clear_scene_targets(frame);
-                    draw_opaque_pass(frame, r_counts);
-                    return true;
+                    return run_profiled_pass(
+                        p_frame, RenderTimingScope::Opaque,
+                        [&]
+                        {
+                            SceneDrawFrame frame = p_frame;
+                            frame.back_buffer = p_context.view(
+                                p_resources.color_target,
+                                Diligent::TEXTURE_VIEW_RENDER_TARGET);
+                            frame.depth_buffer = p_context.view(
+                                p_resources.depth_target,
+                                Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
+                            if (p_frame.shadows_enabled)
+                            {
+                                frame.shadow_map_srv = p_context.view(
+                                    p_resources.shadow_map,
+                                    Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                                if (!m_resource_pool.bind_shadow_map(
+                                        frame.shadow_map_srv,
+                                        r_pass_diagnostic))
+                                    return false;
+                            }
+                            clear_scene_targets(frame);
+                            draw_opaque_pass(frame, r_counts);
+                            return true;
+                        });
                 },
                 r_diagnostic))
             return false;
@@ -488,24 +564,30 @@ namespace Wesd::rendering
                         const PassExecutionContext& p_context,
                         std::string& r_pass_diagnostic)
                     {
-                        SceneDrawFrame frame = p_frame;
-                        frame.back_buffer = p_context.view(
-                            p_resources.color_target,
-                            Diligent::TEXTURE_VIEW_RENDER_TARGET);
-                        frame.depth_buffer = p_context.view(
-                            p_resources.depth_target,
-                            Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
-                        if (p_frame.shadows_enabled)
-                        {
-                            frame.shadow_map_srv = p_context.view(
-                                p_resources.shadow_map,
-                                Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-                            if (!m_resource_pool.bind_shadow_map(
-                                    frame.shadow_map_srv, r_pass_diagnostic))
-                                return false;
-                        }
-                        draw_transparent_pass(frame, r_counts);
-                        return true;
+                        return run_profiled_pass(
+                            p_frame, RenderTimingScope::Transparent,
+                            [&]
+                            {
+                                SceneDrawFrame frame = p_frame;
+                                frame.back_buffer = p_context.view(
+                                    p_resources.color_target,
+                                    Diligent::TEXTURE_VIEW_RENDER_TARGET);
+                                frame.depth_buffer = p_context.view(
+                                    p_resources.depth_target,
+                                    Diligent::TEXTURE_VIEW_DEPTH_STENCIL);
+                                if (p_frame.shadows_enabled)
+                                {
+                                    frame.shadow_map_srv = p_context.view(
+                                        p_resources.shadow_map,
+                                        Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+                                    if (!m_resource_pool.bind_shadow_map(
+                                            frame.shadow_map_srv,
+                                            r_pass_diagnostic))
+                                        return false;
+                                }
+                                draw_transparent_pass(frame, r_counts);
+                                return true;
+                            });
                     },
                     r_diagnostic))
                 return false;
@@ -534,14 +616,19 @@ namespace Wesd::rendering
                     p_color_target, Diligent::TEXTURE_VIEW_RENDER_TARGET);
                 if (back_buffer == nullptr)
                     return false;
-                p_frame.context->SetRenderTargets(
-                    1, &back_buffer, nullptr,
-                    Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
-                constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
-                p_frame.context->ClearRenderTarget(
-                    back_buffer, clear_color,
-                    Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
-                return true;
+                return run_profiled_pass(
+                    p_frame, RenderTimingScope::Clear,
+                    [&]
+                    {
+                        p_frame.context->SetRenderTargets(
+                            1, &back_buffer, nullptr,
+                            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
+                        constexpr float clear_color[] = {0.08f, 0.12f, 0.18f, 1.0f};
+                        p_frame.context->ClearRenderTarget(
+                            back_buffer, clear_color,
+                            Diligent::RESOURCE_STATE_TRANSITION_MODE_NONE);
+                        return true;
+                    });
             },
             r_diagnostic);
     }

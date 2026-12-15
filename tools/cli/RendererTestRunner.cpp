@@ -7,6 +7,7 @@
 #include "wednesday/rendering/RenderWorld.hpp"
 #include "wednesday/platform/GlfwDisplayManager.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <utility>
@@ -95,6 +96,19 @@ namespace Wesd::rendering
         if (benchmark_enabled)
         {
             benchmark.batch_count = manager.test_batch_count();
+            benchmark.gpu_timing_availability =
+                manager.test_gpu_timing_availability();
+            benchmark.gpu_timing_diagnostic =
+                manager.test_gpu_timing_diagnostic();
+            benchmark.directional_lights = p_options.directional_lights.size();
+            benchmark.shadow_casting_lights = static_cast<std::size_t>(
+                std::count_if(
+                    p_options.directional_lights.begin(),
+                    p_options.directional_lights.end(),
+                    [](const DirectionalLight& p_light)
+                    {
+                        return p_light.casts_shadows;
+                    }));
             benchmark.geometry_upload_bytes =
                 manager.test_geometry_upload_bytes();
             benchmark.texture_upload_bytes =
@@ -105,6 +119,11 @@ namespace Wesd::rendering
         std::size_t previous_indexed_draws = 0;
         std::size_t previous_shadow_draws = 0;
         std::size_t previous_instances = 0;
+        FrameTimingSamples cpu_render_work_samples;
+        std::array<FrameTimingSamples, render_timing_scope_count>
+            cpu_pass_timing_samples;
+        std::array<FrameTimingSamples, render_timing_scope_count>
+            gpu_timing_samples;
         bool resize_requested = false;
         const std::size_t warmup_frames =
             p_options.benchmark_warmup_frames.value_or(0);
@@ -147,6 +166,20 @@ namespace Wesd::rendering
 
             ++completed_frames;
             static_cast<RendererResult&>(result) = frame_result;
+            if (benchmark_enabled)
+            {
+                for (const GpuTimingSample& sample :
+                     manager.test_take_gpu_timing_samples())
+                {
+                    if (sample.frame_index > warmup_frames &&
+                        sample.frame_index <= p_options.frame_count)
+                    {
+                        gpu_timing_samples[
+                            static_cast<std::size_t>(sample.scope)]
+                            .add(sample.microseconds);
+                    }
+                }
+            }
             if (resize_requested && p_options.resize_probe)
             {
                 std::uint32_t swap_chain_width = 0;
@@ -171,6 +204,17 @@ namespace Wesd::rendering
                     frame_result.instances_submitted - previous_instances;
                 benchmark.cpu_submission_microseconds +=
                     manager.test_cpu_submission_microseconds();
+                cpu_render_work_samples.add(
+                    manager.test_cpu_render_work_microseconds());
+                const CpuPassTimings& pass_timings =
+                    manager.test_cpu_pass_timings();
+                for (std::size_t scope = 0;
+                     scope < render_timing_scope_count; ++scope)
+                {
+                    if (pass_timings.executed[scope])
+                        cpu_pass_timing_samples[scope].add(
+                            pass_timings.microseconds[scope]);
+                }
                 benchmark.instance_upload_bytes +=
                     manager.test_instance_upload_bytes();
             }
@@ -183,7 +227,11 @@ namespace Wesd::rendering
         {
             benchmark.scene_preparation_microseconds =
                 manager.test_scene_preparation_microseconds();
-            result.benchmark = benchmark;
+            benchmark.cpu_render_work = cpu_render_work_samples.summarize();
+            for (std::size_t scope = 0;
+                 scope < render_timing_scope_count; ++scope)
+                benchmark.cpu_pass_timings[scope] =
+                    cpu_pass_timing_samples[scope].summarize();
             if (benchmark.frames_measured == 0 &&
                 result.status == RendererStatus::Succeeded)
             {
@@ -199,6 +247,35 @@ namespace Wesd::rendering
         }
 
         const RendererResult shutdown = manager.shutdown();
+        if (benchmark_enabled)
+        {
+            for (const GpuTimingSample& sample :
+                 manager.test_take_gpu_timing_samples())
+            {
+                if (sample.frame_index > warmup_frames &&
+                    sample.frame_index <= p_options.frame_count)
+                {
+                    gpu_timing_samples[
+                        static_cast<std::size_t>(sample.scope)]
+                        .add(sample.microseconds);
+                }
+            }
+            for (std::size_t scope = 0;
+                 scope < render_timing_scope_count; ++scope)
+                benchmark.gpu_timings[scope] =
+                    gpu_timing_samples[scope].summarize();
+            benchmark.gpu_timing_availability =
+                manager.test_gpu_timing_availability();
+            benchmark.gpu_timing_diagnostic =
+                manager.test_gpu_timing_diagnostic();
+            benchmark.gpu_pending_samples =
+                manager.test_gpu_pending_samples();
+            benchmark.gpu_dropped_frames =
+                manager.test_gpu_dropped_frames();
+            benchmark.gpu_invalid_samples =
+                manager.test_gpu_invalid_samples();
+            result.benchmark = benchmark;
+        }
         if (result.status == RendererStatus::Succeeded &&
             shutdown.status != RendererStatus::Succeeded)
             static_cast<RendererResult&>(result) = shutdown;

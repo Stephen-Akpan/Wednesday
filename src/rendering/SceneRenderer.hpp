@@ -1,8 +1,10 @@
 #pragma once
 
 #include "wednesday/assets/AssetPipeline.hpp"
+#include "wednesday/rendering/PerformanceMetrics.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 #include "FrameCoordinator.hpp"
+#include "GpuTimestampProfiler.hpp"
 #include "SceneResourcePool.hpp"
 
 #include "Common/interface/RefCntAutoPtr.hpp"
@@ -35,6 +37,10 @@ namespace Wesd::rendering
         const std::vector<RenderShadowCascade>* shadow_cascades = nullptr;
         const std::vector<TransparentRenderDraw>* transparent_draws = nullptr;
         bool shadows_enabled = false;
+        bool collect_cpu_timings = false;
+        GpuTimestampProfiler* gpu_profiler = nullptr;
+        GpuFrameToken gpu_frame_token;
+        CpuPassTimings* pass_timings = nullptr;
     };
 
     struct SceneDrawCounts
@@ -43,6 +49,7 @@ namespace Wesd::rendering
         std::size_t transparent_indexed_draws = 0;
         std::size_t shadow_indexed_draws = 0;
         std::size_t instances_submitted = 0;
+        CpuPassTimings pass_timings;
     };
 
     struct SceneRendererStats
@@ -93,6 +100,9 @@ namespace Wesd::rendering
             const RenderView& p_view,
             const Camera* p_camera,
             bool p_shadows_enabled,
+            bool p_collect_cpu_timings,
+            GpuTimestampProfiler* p_gpu_profiler,
+            GpuFrameToken p_gpu_frame_token,
             SceneDrawCounts& r_counts,
             std::string& r_diagnostic);
         bool capture_frame(

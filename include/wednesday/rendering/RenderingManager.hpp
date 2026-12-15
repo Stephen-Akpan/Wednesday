@@ -2,6 +2,7 @@
 
 #include "wednesday/platform/NativeWindowHandle.hpp"
 #include "wednesday/rendering/Camera.hpp"
+#include "wednesday/rendering/PerformanceMetrics.hpp"
 #include "wednesday/rendering/RenderSceneData.hpp"
 #include "wednesday/rendering/RenderWorld.hpp"
 
@@ -83,10 +84,18 @@ namespace Wesd::rendering
         bool test_swap_chain_size(std::uint32_t& r_width, std::uint32_t& r_height) const;
         std::size_t test_batch_count() const;
         std::uint64_t test_instance_upload_bytes() const;
+        std::uint64_t test_cpu_render_work_microseconds() const;
         std::uint64_t test_scene_preparation_microseconds() const;
         std::uint64_t test_cpu_submission_microseconds() const;
         std::uint64_t test_geometry_upload_bytes() const;
         std::uint64_t test_texture_upload_bytes() const;
+        const CpuPassTimings& test_cpu_pass_timings() const;
+        std::vector<GpuTimingSample> test_take_gpu_timing_samples();
+        GpuTimingAvailability test_gpu_timing_availability() const;
+        const std::string& test_gpu_timing_diagnostic() const;
+        std::size_t test_gpu_pending_samples() const;
+        std::size_t test_gpu_dropped_frames() const;
+        std::size_t test_gpu_invalid_samples() const;
 
         class Impl;
         std::unique_ptr<Impl> m_impl;

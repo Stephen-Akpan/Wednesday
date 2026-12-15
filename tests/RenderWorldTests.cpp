@@ -202,6 +202,12 @@ namespace Wesd::tests
                 assets::CpuMesh mesh;
                 mesh.name = p_name + "-mesh";
                 mesh.material_index = 0;
+                mesh.vertices = {
+                    {{0.0f, 0.0f, 0.0f}, {}, {0.0f, 0.0f}},
+                    {{1.0f, 0.0f, 0.0f}, {}, {1.0f, 0.0f}},
+                    {{0.0f, 1.0f, 0.0f}, {}, {0.0f, 1.0f}}
+                };
+                mesh.indices = {0, 1, 2};
                 scene->meshes.push_back(mesh);
 
                 assets::CpuSceneNode root;
@@ -219,13 +225,19 @@ namespace Wesd::tests
             };
 
             rendering::RenderFrameBuilder builder;
+            const auto first_scene =
+                make_scene("first", { 1.0f, 0.0f, 0.0f }, 10);
             builder.add_static_mesh({
-                make_scene("first", { 1.0f, 0.0f, 0.0f }, 10),
+                first_scene,
                 math::Transform3D{ {}, { 3.0f, 0.0f, 0.0f } }
             });
             builder.add_static_mesh({
                 make_scene("second", { 0.0f, 1.0f, 0.0f }, 20),
                 math::Transform3D{ {}, { 0.0f, 2.0f, 0.0f } }
+            });
+            builder.add_static_mesh({
+                first_scene,
+                math::Transform3D{ {}, { 6.0f, 0.0f, 0.0f } }
             });
             const rendering::RenderFrameSnapshot snapshot =
                 std::move(builder).finish();
@@ -237,9 +249,10 @@ namespace Wesd::tests
                     composed.scene->images.size() == 2 &&
                     composed.scene->materials.size() == 2 &&
                     composed.scene->meshes.size() == 2 &&
-                    composed.scene->nodes.size() == 4 &&
-                    composed.scene->root_nodes == std::vector<std::size_t>({ 0, 2 }),
-                "render snapshot composition lost scene resources or root indices");
+                    composed.scene->nodes.size() == 6 &&
+                    composed.scene->root_nodes ==
+                        std::vector<std::size_t>({ 0, 2, 4 }),
+                "repeated scene instances duplicated resources or lost root indices");
             require(composed.scene->materials[0].base_color_image == 0 &&
                     composed.scene->materials[1].base_color_image == 1 &&
                     composed.scene->meshes[0].material_index == 0 &&
@@ -249,11 +262,23 @@ namespace Wesd::tests
                         math::Vector3{ 4.0f, 0.0f, 0.0f } &&
                     composed.scene->nodes[2].local_transform.origin ==
                         math::Vector3{ 0.0f, 3.0f, 0.0f } &&
+                    composed.scene->nodes[4].local_transform.origin ==
+                        math::Vector3{ 7.0f, 0.0f, 0.0f } &&
                     composed.scene->nodes[1].parent_index == 0 &&
                     composed.scene->nodes[3].parent_index == 2 &&
+                    composed.scene->nodes[5].parent_index == 4 &&
                     composed.scene->nodes[2].children == std::vector<std::size_t>({ 3 }) &&
-                    composed.scene->nodes[2].meshes == std::vector<std::size_t>({ 1 }),
-                "render snapshot composition lost node transforms or hierarchy");
+                    composed.scene->nodes[2].meshes == std::vector<std::size_t>({ 1 }) &&
+                    composed.scene->nodes[4].meshes == std::vector<std::size_t>({ 0 }),
+                "render snapshot composition lost shared mesh refs or per-instance hierarchy");
+
+            const rendering::RenderScenePreparation prepared =
+                rendering::prepare_static_scene(*composed.scene, 16.0f / 9.0f);
+            require(prepared.succeeded(), prepared.diagnostic);
+            require(prepared.data->vertices.size() == 6 &&
+                        prepared.data->indices.size() == 6 &&
+                        prepared.data->instances.size() == 3,
+                "repeated asset preparation copied geometry instead of sharing it");
 
             const rendering::RenderFrameUpdateResult unchanged =
                 rendering::update_static_scene_transforms(snapshot, *composed.scene);
@@ -269,6 +294,10 @@ namespace Wesd::tests
                 snapshot.static_meshes()[1].scene,
                 math::Transform3D{ {}, { 0.0f, 7.0f, 0.0f } }
             });
+            updated_builder.add_static_mesh({
+                snapshot.static_meshes()[2].scene,
+                math::Transform3D{ {}, { 9.0f, 0.0f, 0.0f } }
+            });
             const rendering::RenderFrameUpdateResult update =
                 rendering::update_static_scene_transforms(
                     std::move(updated_builder).finish(), *composed.scene);
@@ -276,7 +305,9 @@ namespace Wesd::tests
             require(composed.scene->nodes[0].local_transform.origin ==
                         math::Vector3{ 7.0f, 0.0f, 0.0f } &&
                     composed.scene->nodes[2].local_transform.origin ==
-                        math::Vector3{ 0.0f, 8.0f, 0.0f },
+                        math::Vector3{ 0.0f, 8.0f, 0.0f } &&
+                    composed.scene->nodes[4].local_transform.origin ==
+                        math::Vector3{ 10.0f, 0.0f, 0.0f },
                 "per-frame update did not refresh root transforms");
         }
     }

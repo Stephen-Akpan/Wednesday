@@ -79,6 +79,7 @@ if(WEDNESDAY_BUILD_RENDERER)
         src/platform/GlfwWindow.cpp
         src/rendering/GraphicsDevice.cpp
         src/rendering/FrameCoordinator.cpp
+        src/rendering/GpuTimestampProfiler.cpp
         src/rendering/RenderCapture.cpp
         src/rendering/RenderingManager.cpp
         src/rendering/SceneResourcePool.cpp
@@ -150,6 +151,7 @@ add_executable(wednesday
     tests/InputTests.cpp
     tests/MathTests.cpp
     tests/MemoryTests.cpp
+    tests/PerformanceMetricsTests.cpp
     tests/RenderSceneDataTests.cpp
     tests/RenderWorldTests.cpp
     tests/SceneHostTests.cpp
@@ -157,12 +159,14 @@ add_executable(wednesday
     tests/TestRunner.cpp
     tests/WorkerPoolTests.cpp
     tests/WorldTests.cpp
+    tests/PongSimulationTests.cpp
+    clients/Pong/PongSimulation.cpp
 )
 if(WEDNESDAY_BUILD_RENDERER)
     target_sources(wednesday PRIVATE tools/cli/RendererTestRunner.cpp)
 endif()
 target_link_libraries(wednesday PRIVATE wednesday_core wednesday_math)
-target_include_directories(wednesday PRIVATE tests)
+target_include_directories(wednesday PRIVATE tests clients/Pong)
 target_compile_features(wednesday PRIVATE cxx_std_20)
 target_compile_definitions(wednesday PRIVATE WEDNESDAY_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(wednesday PRIVATE
@@ -197,6 +201,17 @@ if(WEDNESDAY_BUILD_RENDERER)
     target_compile_definitions(TestApp PRIVATE
         WEDNESDAY_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     set_target_properties(TestApp PROPERTIES CXX_EXTENSIONS OFF)
+
+    add_executable(Pong
+        clients/Pong/main.cpp
+        clients/Pong/PongSimulation.cpp)
+    target_include_directories(Pong PRIVATE clients/Pong)
+    target_link_libraries(Pong PRIVATE
+        wednesday_core
+        wednesday_math
+        wednesday_renderer)
+    target_compile_features(Pong PRIVATE cxx_std_20)
+    set_target_properties(Pong PROPERTIES CXX_EXTENSIONS OFF)
 
     add_executable(
         Wednesday_Runtime
@@ -320,7 +335,7 @@ if(BUILD_TESTING)
                     PROPERTIES
                         LABELS "graphics;integration;benchmark;${backend}"
                         PASS_REGULAR_EXPRESSION
-                            "Benchmark frames: 15[\r\n]+Benchmark batches: 25[\r\n]+Benchmark indexed draws: 375[\r\n]+Benchmark shadow indexed draws: 0[\r\n]+Benchmark instances submitted: 375[\r\n]+Scene preparation: [0-9]+ us[\r\n]+CPU submission: [0-9]+ us total, [0-9]+\\.[0-9]+ us/frame average \\(excludes Present\\)[\r\n]+Geometry upload payload: 9307076 bytes[\r\n]+Texture upload payload: 285212744 bytes[\r\n]+Instance upload payload: 61500 bytes"
+                            "Benchmark frames: 15[\r\n]+Benchmark batches: 25[\r\n]+Benchmark indexed draws: 375[\r\n]+Benchmark shadow indexed draws: 0[\r\n]+Benchmark instances submitted: 375[\r\n]+Scene preparation: [0-9]+ us[\r\n]+CPU submission: [0-9]+ us total, [0-9]+\\.[0-9]+ us/frame average \\(excludes Present\\)[\r\n]+Geometry upload payload: 9307076 bytes[\r\n]+Texture upload payload: 285212744 bytes[\r\n]+Instance upload payload: 61500 bytes[\r\n]+CPU render work .*[\r\n]+Benchmark directional lights: [0-9]+[\r\n]+Benchmark shadow-casting lights: [0-9]+[\r\n]+CPU Frame graph: [0-9]+\\.[0-9]+ us average.*[\r\n]+CPU Opaque: .*[\r\n]+GPU timing status: (available|unsupported|query creation failed)"
                         SKIP_RETURN_CODE 77
                         TIMEOUT 90)
                 add_test(

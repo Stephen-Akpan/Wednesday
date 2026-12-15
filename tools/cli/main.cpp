@@ -531,7 +531,82 @@ namespace
                 << "Texture upload payload: "
                 << result.benchmark->texture_upload_bytes << " bytes\n"
                 << "Instance upload payload: "
-                << result.benchmark->instance_upload_bytes << " bytes\n";
+                << result.benchmark->instance_upload_bytes << " bytes\n"
+                << "CPU render work (excludes capture and Present): "
+                << result.benchmark->cpu_render_work.average_microseconds
+                << " us/frame average, "
+                << result.benchmark->cpu_render_work.median_microseconds
+                << " us median, "
+                << result.benchmark->cpu_render_work.p95_microseconds
+                << " us p95, "
+                << result.benchmark->cpu_render_work.p99_microseconds
+                << " us p99, "
+                << result.benchmark->cpu_render_work.max_microseconds
+                << " us max across "
+                << result.benchmark->cpu_render_work.sample_count
+                << " recent measured frames (window max "
+                << Wesd::rendering::FrameTimingSamples::capacity << ")\n";
+
+            std::cout << "Benchmark directional lights: "
+                << result.benchmark->directional_lights << '\n'
+                << "Benchmark shadow-casting lights: "
+                << result.benchmark->shadow_casting_lights << '\n';
+            const auto print_timing_summary =
+                [](const char* p_label,
+                   const Wesd::rendering::FrameTimingSummary& p_summary)
+                {
+                    if (p_summary.sample_count == 0)
+                        return;
+                    std::cout << p_label << ": "
+                        << p_summary.average_microseconds
+                        << " us average, "
+                        << p_summary.median_microseconds
+                        << " us median, "
+                        << p_summary.p95_microseconds
+                        << " us p95, "
+                        << p_summary.p99_microseconds
+                        << " us p99, "
+                        << p_summary.max_microseconds
+                        << " us max across "
+                        << p_summary.sample_count << " samples\n";
+                };
+            for (std::size_t scope = 0;
+                 scope < Wesd::rendering::render_timing_scope_count; ++scope)
+            {
+                const auto timing_scope =
+                    static_cast<Wesd::rendering::RenderTimingScope>(scope);
+                const std::string scope_name =
+                    Wesd::rendering::render_timing_scope_name(timing_scope);
+                const std::string cpu_label = "CPU " + scope_name;
+                print_timing_summary(
+                    cpu_label.c_str(),
+                    result.benchmark->cpu_pass_timings[scope]);
+            }
+            std::cout << "GPU timing status: "
+                << Wesd::rendering::gpu_timing_availability_name(
+                       result.benchmark->gpu_timing_availability)
+                << '\n';
+            if (!result.benchmark->gpu_timing_diagnostic.empty())
+                std::cout << "GPU timing note: "
+                    << result.benchmark->gpu_timing_diagnostic << '\n';
+            std::cout << "GPU timing pending samples: "
+                << result.benchmark->gpu_pending_samples << '\n'
+                << "GPU timing dropped frames: "
+                << result.benchmark->gpu_dropped_frames << '\n'
+                << "GPU timing invalid samples: "
+                << result.benchmark->gpu_invalid_samples << '\n';
+            for (std::size_t scope = 0;
+                 scope < Wesd::rendering::render_timing_scope_count; ++scope)
+            {
+                const auto timing_scope =
+                    static_cast<Wesd::rendering::RenderTimingScope>(scope);
+                const std::string scope_name =
+                    Wesd::rendering::render_timing_scope_name(timing_scope);
+                const std::string gpu_label = "GPU " + scope_name;
+                print_timing_summary(
+                    gpu_label.c_str(),
+                    result.benchmark->gpu_timings[scope]);
+            }
         }
         if (options.resize_probe)
             std::cout << "Resize observed: " << (result.resize_observed ? "yes" : "no") << '\n';

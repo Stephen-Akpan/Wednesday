@@ -1,7 +1,9 @@
 #pragma once
 
 #include "wednesday/rendering/RenderingManager.hpp"
+#include "wednesday/rendering/PerformanceMetrics.hpp"
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -36,8 +38,19 @@ namespace Wesd::rendering
         std::size_t indexed_draws = 0;
         std::size_t shadow_indexed_draws = 0;
         std::size_t instances_submitted = 0;
+        std::size_t directional_lights = 0;
+        std::size_t shadow_casting_lights = 0;
         std::uint64_t scene_preparation_microseconds = 0;
         std::uint64_t cpu_submission_microseconds = 0;
+        FrameTimingSummary cpu_render_work;
+        std::array<FrameTimingSummary, render_timing_scope_count> cpu_pass_timings;
+        std::array<FrameTimingSummary, render_timing_scope_count> gpu_timings;
+        GpuTimingAvailability gpu_timing_availability =
+            GpuTimingAvailability::NotRequested;
+        std::string gpu_timing_diagnostic;
+        std::size_t gpu_pending_samples = 0;
+        std::size_t gpu_dropped_frames = 0;
+        std::size_t gpu_invalid_samples = 0;
         std::uint64_t geometry_upload_bytes = 0;
         std::uint64_t texture_upload_bytes = 0;
         std::uint64_t instance_upload_bytes = 0;
