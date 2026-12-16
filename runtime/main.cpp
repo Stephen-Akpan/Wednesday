@@ -2,6 +2,7 @@
 
 #include "wednesday/application/ApplicationHost.hpp"
 #include "wednesday/platform/GlfwDisplayManager.hpp"
+#include "wednesday/rendering/RenderingApplicationSession.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -63,10 +64,14 @@ int main(int argc, char** argv)
 
     try
     {
-        Wesd::ApplicationHost host(
-            {{1, 8}, frame_limit,
-             Wesd::platform::create_glfw_display_manager},
-            std::cerr);
+        Wesd::ApplicationHostOptions host_options;
+        host_options.engine = {1, 8};
+        host_options.frame_limit = frame_limit;
+        host_options.display_manager_factory =
+            Wesd::platform::create_glfw_display_manager;
+        host_options.render_session_factory =
+            Wesd::rendering::create_application_render_session;
+        Wesd::ApplicationHost host(std::move(host_options), std::cerr);
         host.run(
             project_path,
             [](Wesd::ProjectContext& p_context)
@@ -75,7 +80,7 @@ int main(int argc, char** argv)
             });
         return 0;
     }
-    catch (const RuntimeProjectError& exception)
+    catch (const Wesd::ApplicationHostError& exception)
     {
         std::cerr << "Runtime failed: " << exception.what() << '\n';
         return exception.exit_code();

@@ -115,6 +115,12 @@ namespace Wesd::scene
         return m_root;
     }
 
+    std::uint64_t World::structure_revision() const
+    {
+        verify_owner_thread();
+        return m_structure_revision;
+    }
+
     NodeHandle World::add_child(
         NodeHandle p_parent,
         std::unique_ptr<Node> p_node,
@@ -372,6 +378,7 @@ namespace Wesd::scene
                 }
                 try
                 {
+                    verify_structure_revision_available();
                     attach(mutation.parent, mutation.node);
                     if (m_entered)
                     {
@@ -379,6 +386,7 @@ namespace Wesd::scene
                         enter_subtree(mutation.node);
                         m_traversing = false;
                     }
+                    ++m_structure_revision;
                 }
                 catch (...)
                 {
@@ -414,6 +422,7 @@ namespace Wesd::scene
                     m_pending_mutations.pop_front();
                     throw std::logic_error("queued node removal references an invalid handle");
                 }
+                verify_structure_revision_available();
                 std::exception_ptr exit_error;
                 if (m_entered)
                 {
@@ -429,6 +438,7 @@ namespace Wesd::scene
                     m_traversing = false;
                 }
                 destroy_subtree(mutation.node);
+                ++m_structure_revision;
                 m_pending_mutations.pop_front();
                 if (exit_error)
                     std::rethrow_exception(exit_error);
@@ -443,7 +453,9 @@ namespace Wesd::scene
                 }
                 try
                 {
+                    verify_structure_revision_available();
                     reparent_now(mutation.node, mutation.parent);
+                    ++m_structure_revision;
                 }
                 catch (...)
                 {
@@ -460,6 +472,12 @@ namespace Wesd::scene
     {
         if (std::this_thread::get_id() != m_owner_thread)
             throw std::logic_error("world access must occur on its owning thread");
+    }
+
+    void World::verify_structure_revision_available() const
+    {
+        if (m_structure_revision == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("world structure revision space exhausted");
     }
 
     NodeHandle World::allocate_node(std::unique_ptr<Node> p_node, PersistentId p_id)

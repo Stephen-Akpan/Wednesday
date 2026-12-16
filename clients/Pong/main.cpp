@@ -3,11 +3,10 @@
 #include "wednesday/application/ApplicationHost.hpp"
 #include "wednesday/application/Project.hpp"
 #include "wednesday/assets/AssetPipeline.hpp"
-#include "wednesday/core/EngineContext.hpp"
 #include "wednesday/core/input/KeyCodes.hpp"
 #include "wednesday/math/Basis.hpp"
 #include "wednesday/platform/GlfwDisplayManager.hpp"
-#include "wednesday/rendering/RenderingManager.hpp"
+#include "wednesday/rendering/RenderingApplicationSession.hpp"
 #include "wednesday/scene/RenderNodes.hpp"
 #include "wednesday/scene/World.hpp"
 
@@ -24,8 +23,6 @@
 
 namespace
 {
-    constexpr float fixed_step = 1.0f / 120.0f;
-
     std::shared_ptr<const Wesd::assets::CpuStaticScene> make_unit_quad()
     {
         Wesd::assets::CpuStaticScene scene;
@@ -79,12 +76,8 @@ namespace
     {
     public:
         PongProject(
-            Wesd::EngineContext& p_engine,
-            Wesd::ProjectConfig p_config,
-            Wesd::rendering::InteractiveSceneOptions p_renderer_options)
-            : Project(std::move(p_config)),
-              m_engine(p_engine),
-              m_renderer_options(std::move(p_renderer_options))
+            Wesd::ProjectConfig p_config)
+            : Project(std::move(p_config))
         {
             m_simulation.reset_match();
             auto world = std::make_unique<Wesd::scene::World>();
@@ -131,30 +124,11 @@ namespace
         {
             Project::initialise();
             update_node_transforms();
-            const auto snapshot =
-                Wesd::rendering::extract_render_frame(scene_host().active_world());
-            int width = 0;
-            int height = 0;
-            display().framebuffer_size(width, height);
-            if (width <= 0 || height <= 0)
-            {
-                width = static_cast<int>(configuration().window_width);
-                height = static_cast<int>(configuration().window_height);
-            }
-            const auto result = m_rendering_manager.initialize(
-                snapshot,
-                display().native_window_handle(),
-                static_cast<std::uint32_t>(width),
-                static_cast<std::uint32_t>(height),
-                m_renderer_options);
-            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
-                throw std::runtime_error(
-                    "Pong renderer initialization failed: " + result.diagnostic);
         }
 
         bool process(float p_delta) override
         {
-            Wesd::InputBus& input = m_engine.input();
+            Wesd::InputBus& input = this->input();
             const float left_direction =
                 (input.is_key_down(Wesd::KeyCode::W) ? 1.0f : 0.0f) +
                 (input.is_key_down(Wesd::KeyCode::S) ? -1.0f : 0.0f);
@@ -170,72 +144,36 @@ namespace
             if (input.was_key_pressed(Wesd::KeyCode::R))
                 m_simulation.reset_match();
 
-            m_accumulator += std::clamp(p_delta, 0.0f, 0.25f);
-            while (m_accumulator >= fixed_step)
-            {
-                const int old_left = m_simulation.left_score;
-                const int old_right = m_simulation.right_score;
-                m_simulation.step(fixed_step, left_direction, right_direction);
-                m_accumulator -= fixed_step;
-                if (m_simulation.left_score != old_left ||
-                    m_simulation.right_score != old_right)
-                {
-                    std::cout << "Score " << m_simulation.left_score
-                              << " - " << m_simulation.right_score << '\n';
-                    if (m_simulation.match_over)
-                    {
-                        std::cout << (m_simulation.left_score >= Wesd::PongSimulation::winning_score
-                                          ? "Left player wins!"
-                                          : "Right player wins!")
-                                  << "\nPress R to reset.\n";
-                    }
-                    else
-                    {
-                        std::cout << "Press Space to serve.\n";
-                    }
-                }
-            }
-
-            update_node_transforms();
+            m_left_direction = left_direction;
+            m_right_direction = right_direction;
+            (void)p_delta;
             return Project::process(p_delta);
         }
 
-        bool end_frame(float p_delta) override
+        bool physics_process(float p_fixed_delta) override
         {
-            const auto snapshot =
-                Wesd::rendering::extract_render_frame(scene_host().active_world());
-            int width = 0;
-            int height = 0;
-            display().framebuffer_size(width, height);
-            const auto result = m_rendering_manager.render_frame(
-                snapshot,
-                width > 0 ? static_cast<std::uint32_t>(width) : 0,
-                height > 0 ? static_cast<std::uint32_t>(height) : 0);
-            if (result.status != Wesd::rendering::RendererStatus::Succeeded)
-                throw std::runtime_error("Pong render failed: " + result.diagnostic);
-            m_frames_rendered = result.frames_rendered;
-            return Project::end_frame(p_delta);
-        }
-
-        void finalise() override
-        {
-            const auto result = m_rendering_manager.shutdown();
-            if (result.status == Wesd::rendering::RendererStatus::Succeeded)
+            const int old_left = m_simulation.left_score;
+            const int old_right = m_simulation.right_score;
+            m_simulation.step(p_fixed_delta, m_left_direction, m_right_direction);
+            update_node_transforms();
+            if (m_simulation.left_score != old_left ||
+                m_simulation.right_score != old_right)
             {
-                std::cout << "Frames rendered: " << result.frames_rendered
-                          << "; Draws: " << result.indexed_draws << '\n';
+                std::cout << "Score " << m_simulation.left_score
+                          << " - " << m_simulation.right_score << '\n';
+                if (m_simulation.match_over)
+                {
+                    std::cout << (m_simulation.left_score >= Wesd::PongSimulation::winning_score
+                                      ? "Left player wins!"
+                                      : "Right player wins!")
+                              << "\nPress R to reset.\n";
+                }
+                else
+                {
+                    std::cout << "Press Space to serve.\n";
+                }
             }
-            else
-            {
-                std::cerr << "Pong renderer shutdown failed: "
-                          << result.diagnostic << '\n';
-            }
-            Project::finalise();
-        }
-
-        bool requires_display() const noexcept override
-        {
-            return true;
+            return Project::physics_process(p_fixed_delta);
         }
 
     private:
@@ -259,17 +197,14 @@ namespace
                     0.0f, 0.0f, 0.08f, 8.5f));
         }
 
-        Wesd::EngineContext& m_engine;
-        Wesd::rendering::InteractiveSceneOptions m_renderer_options;
-        Wesd::rendering::RenderingManager m_rendering_manager;
         Wesd::PongSimulation m_simulation;
         Wesd::scene::NodeHandle m_left_paddle;
         Wesd::scene::NodeHandle m_right_paddle;
         Wesd::scene::NodeHandle m_ball;
         Wesd::scene::NodeHandle m_divider;
         Wesd::scene::NodeHandle m_camera;
-        float m_accumulator = 0.0f;
-        std::size_t m_frames_rendered = 0;
+        float m_left_direction = 0.0f;
+        float m_right_direction = 0.0f;
     };
 
     void print_usage()
@@ -280,8 +215,7 @@ namespace
 
 int main(int argc, char** argv)
 {
-    Wesd::rendering::RendererBackend backend =
-        Wesd::rendering::RendererBackend::D3D12;
+    std::string backend = "d3d12";
     std::size_t frame_limit = 0;
     for (int index = 1; index < argc; ++index)
     {
@@ -295,9 +229,9 @@ int main(int argc, char** argv)
         {
             const std::string_view value(argv[++index]);
             if (value == "d3d12")
-                backend = Wesd::rendering::RendererBackend::D3D12;
+                backend = "d3d12";
             else if (value == "vulkan")
-                backend = Wesd::rendering::RendererBackend::Vulkan;
+                backend = "vulkan";
             else
             {
                 std::cerr << "Invalid renderer backend.\n";
@@ -326,24 +260,33 @@ int main(int argc, char** argv)
 
     try
     {
-        Wesd::ApplicationHost host(
-            {{1, 8}, frame_limit,
-             Wesd::platform::create_glfw_display_manager},
-            std::cerr);
+        Wesd::ApplicationHostOptions host_options;
+        host_options.engine = {1, 8};
+        host_options.frame_limit = frame_limit;
+        host_options.display_manager_factory =
+            Wesd::platform::create_glfw_display_manager;
+        host_options.render_session_factory =
+            Wesd::rendering::create_application_render_session;
+        host_options.physics_fixed_step = 1.0f / 120.0f;
+        host_options.max_physics_steps = 30;
+        Wesd::ApplicationHost host(std::move(host_options), std::cerr);
         return host.run(
-            [&backend](Wesd::ProjectContext& p_context)
+            [&backend](Wesd::ProjectContext&)
             {
-                Wesd::rendering::InteractiveSceneOptions renderer;
-                renderer.backend = backend;
-                renderer.vsync = true;
-
                 Wesd::ProjectConfig config;
                 config.title = "Wednesday Pong";
                 config.window_width = 1280;
                 config.window_height = 720;
-                return std::make_unique<PongProject>(
-                    p_context.engine, std::move(config), std::move(renderer));
+                config.display_enabled = true;
+                config.rendering_enabled = true;
+                config.renderer_backend = backend;
+                return std::make_unique<PongProject>(std::move(config));
             });
+    }
+    catch (const Wesd::ApplicationHostError& exception)
+    {
+        std::cerr << "Pong failed: " << exception.what() << '\n';
+        return exception.exit_code();
     }
     catch (const std::exception& exception)
     {

@@ -81,6 +81,7 @@ if(WEDNESDAY_BUILD_RENDERER)
         src/rendering/FrameCoordinator.cpp
         src/rendering/GpuTimestampProfiler.cpp
         src/rendering/RenderCapture.cpp
+        src/rendering/RenderingApplicationSession.cpp
         src/rendering/RenderingManager.cpp
         src/rendering/SceneResourcePool.cpp
         src/rendering/ScenePipeline.cpp

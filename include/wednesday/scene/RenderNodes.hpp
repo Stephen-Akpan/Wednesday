@@ -47,6 +47,8 @@ namespace Wesd::scene
         float vertical_fov_radians() const;
         float near_clip() const;
         float far_clip() const;
+        rendering::Camera camera_for_transform(
+            const math::Transform3D& p_world_transform) const;
 
         void contribute(
             const math::Transform3D& p_world_transform,

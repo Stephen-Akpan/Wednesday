@@ -23,6 +23,7 @@ namespace Wesd
         if (!m_config.scene_path.empty() && m_initial_world)
             throw std::logic_error(
                 "project cannot use both a configured scene and a programmatic initial world");
+        m_physics_accumulator = 0.0;
 
         std::unique_ptr<scene::World> world = std::move(m_initial_world);
         if (!world && !m_config.scene_path.empty())
@@ -82,18 +83,44 @@ namespace Wesd
         return m_running;
     }
 
-    bool Project::requires_display() const noexcept
+    bool Project::physics_process(float p_fixed_delta)
     {
-        return false;
+        (void)p_fixed_delta;
+        return m_running;
     }
 
-    bool Project::run_frame(float p_delta)
+    bool Project::run_frame(
+        float p_delta,
+        float p_physics_fixed_step,
+        std::uint32_t p_max_physics_steps)
     {
         if (!std::isfinite(p_delta) || p_delta < 0.0f)
             throw std::invalid_argument("project process delta must be finite and non-negative");
+        if (!std::isfinite(p_physics_fixed_step) || p_physics_fixed_step <= 0.0f)
+            throw std::invalid_argument("physics fixed step must be finite and positive");
+        if (p_max_physics_steps == 0)
+            throw std::invalid_argument("maximum physics steps must be positive");
 
         if (!begin_frame(p_delta) || !process(p_delta))
             return false;
+
+        const double fixed_step = p_physics_fixed_step;
+        m_physics_accumulator += static_cast<double>(p_delta);
+        std::uint32_t physics_steps = 0;
+        while (m_physics_accumulator >= fixed_step &&
+               physics_steps < p_max_physics_steps)
+        {
+            if (!physics_process(static_cast<float>(fixed_step)))
+                return false;
+            m_physics_accumulator -= fixed_step;
+            ++physics_steps;
+        }
+        if (physics_steps == p_max_physics_steps &&
+            m_physics_accumulator >= fixed_step)
+        {
+            m_physics_accumulator = std::fmod(m_physics_accumulator, fixed_step);
+        }
+
         if (m_scene_host)
             m_scene_host->process(p_delta);
         if (!end_frame(p_delta))
@@ -110,12 +137,20 @@ namespace Wesd
             m_scene_host->stop();
             m_scene_host.reset();
         }
+        m_physics_accumulator = 0.0;
         m_initialised = false;
     }
 
     const ProjectConfig& Project::configuration() const noexcept
     {
         return m_config;
+    }
+
+    InputBus& Project::input()
+    {
+        if (m_input == nullptr)
+            throw std::logic_error("project input is not attached to an application host");
+        return *m_input;
     }
 
     DisplayManager& Project::display()
@@ -125,9 +160,26 @@ namespace Wesd
         return *m_display;
     }
 
+    void Project::request_cursor_capture(bool p_captured) noexcept
+    {
+        m_cursor_capture_request = p_captured;
+    }
+
+    void Project::set_input(InputBus* p_input) noexcept
+    {
+        m_input = p_input;
+    }
+
     void Project::set_display(DisplayManager* p_display) noexcept
     {
         m_display = p_display;
+    }
+
+    std::optional<bool> Project::take_cursor_capture_request() noexcept
+    {
+        std::optional<bool> request = m_cursor_capture_request;
+        m_cursor_capture_request.reset();
+        return request;
     }
 
     void Project::set_static_scene_loader(

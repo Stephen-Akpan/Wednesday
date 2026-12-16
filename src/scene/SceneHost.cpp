@@ -1,5 +1,6 @@
 #include "wednesday/scene/SceneHost.hpp"
 
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -24,6 +25,12 @@ namespace Wesd::scene
     {
         verify_owner_thread();
         return *m_active_world;
+    }
+
+    SceneEpoch SceneHost::epoch() const
+    {
+        verify_owner_thread();
+        return { m_generation, m_active_world->structure_revision() };
     }
 
     void SceneHost::start()
@@ -120,6 +127,8 @@ namespace Wesd::scene
     {
         if (!m_pending_world || !m_started)
             return;
+        if (m_generation == std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("scene generation space exhausted");
 
         m_transitioning = true;
         m_in_lifecycle = true;
@@ -136,6 +145,7 @@ namespace Wesd::scene
         }
 
         m_active_world = std::move(m_pending_world);
+        ++m_generation;
         try
         {
             m_active_world->enter_tree();

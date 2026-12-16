@@ -99,9 +99,8 @@ namespace Wesd::scene
         return m_camera_settings.far_clip();
     }
 
-    void CameraNode::contribute(
-        const math::Transform3D& p_world_transform,
-        rendering::RenderFrameBuilder& r_builder) const
+    rendering::Camera CameraNode::camera_for_transform(
+        const math::Transform3D& p_world_transform) const
     {
         verify_owner_thread();
         const math::Vector3 forward =
@@ -122,7 +121,15 @@ namespace Wesd::scene
         camera.set_rotation(
             std::atan2(-forward.x, -forward.z),
             std::asin(std::clamp(-forward.y, -1.0f, 1.0f)));
-        r_builder.set_active_camera(std::move(camera));
+        return camera;
+    }
+
+    void CameraNode::contribute(
+        const math::Transform3D& p_world_transform,
+        rendering::RenderFrameBuilder& r_builder) const
+    {
+        verify_owner_thread();
+        r_builder.set_active_camera(camera_for_transform(p_world_transform));
     }
 
     DirectionalLightNode::DirectionalLightNode(std::string p_name)

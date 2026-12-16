@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wednesday/application/Project.hpp"
+#include "wednesday/application/RenderSession.hpp"
 #include "wednesday/core/EngineContext.hpp"
 #include "wednesday/serialization/ProjectSerializer.hpp"
 
@@ -10,9 +11,21 @@
 #include <memory>
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
+#include <string>
 
 namespace Wesd
 {
+    class ApplicationHostError final : public std::runtime_error
+    {
+    public:
+        ApplicationHostError(int p_exit_code, std::string p_message);
+        int exit_code() const noexcept;
+
+    private:
+        int m_exit_code;
+    };
+
     struct ProjectContext
     {
         EngineContext& engine;
@@ -29,6 +42,9 @@ namespace Wesd
         EngineConfig engine;
         std::size_t frame_limit = 0;
         DisplayManagerFactory display_manager_factory;
+        RenderSessionFactory render_session_factory;
+        float physics_fixed_step = 1.0f / 60.0f;
+        std::uint32_t max_physics_steps = 8;
     };
 
     class ApplicationHost

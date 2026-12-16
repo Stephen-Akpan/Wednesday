@@ -3,6 +3,7 @@
 
 #include "wednesday/application/ApplicationHost.hpp"
 
+#include "wednesday/scene/RenderNodes.hpp"
 #include "wednesday/scene/World.hpp"
 
 #include <algorithm>
@@ -173,6 +174,12 @@ namespace Wesd::tests
                 return Project::process(p_delta);
             }
 
+            bool physics_process(float p_fixed_delta) override
+            {
+                m_events.push_back("physics");
+                return Project::physics_process(p_fixed_delta);
+            }
+
             bool end_frame(float p_delta) override
             {
                 m_events.push_back("end");
@@ -181,6 +188,126 @@ namespace Wesd::tests
 
         private:
             std::vector<std::string>& m_events;
+        };
+
+        class RenderHostProject final : public Project
+        {
+        public:
+            explicit RenderHostProject(std::vector<std::string>& r_events)
+                : Project(make_config()), m_events(r_events)
+            {
+                auto world = std::make_unique<scene::World>();
+                world->add_child(
+                    world->root(),
+                    std::make_unique<TracingNode>("render-node", m_events));
+                auto camera = std::make_unique<scene::CameraNode>("camera");
+                camera->set_perspective(1.0f, 0.1f, 100.0f);
+                world->add_child(world->root(), std::move(camera));
+                set_initial_world(std::move(world));
+            }
+
+            void initialise() override
+            {
+                Project::initialise();
+                m_events.push_back("project:init");
+            }
+
+            bool process(float p_delta) override
+            {
+                m_events.push_back("project:process");
+                scene::World& world = scene_host().active_world();
+                if (m_process_count++ == 0)
+                {
+                    world.add_child(
+                        world.root(),
+                        std::make_unique<scene::Node>("structural-change"));
+                }
+                else
+                {
+                    auto replacement = std::make_unique<scene::World>();
+                    auto camera =
+                        std::make_unique<scene::CameraNode>("replacement-camera");
+                    camera->set_perspective(1.0f, 0.1f, 100.0f);
+                    replacement->add_child(
+                        replacement->root(), std::move(camera));
+                    scene_host().request_replace(std::move(replacement));
+                }
+                return Project::process(p_delta);
+            }
+
+            bool end_frame(float p_delta) override
+            {
+                m_events.push_back("project:end");
+                return Project::end_frame(p_delta);
+            }
+
+        private:
+            static ProjectConfig make_config()
+            {
+                ProjectConfig config;
+                config.display_enabled = true;
+                config.rendering_enabled = true;
+                return config;
+            }
+
+            std::vector<std::string>& m_events;
+            std::size_t m_process_count = 0;
+        };
+
+        struct RenderSessionObservation
+        {
+            scene::SceneEpoch initial_epoch;
+            std::vector<scene::SceneEpoch> frame_epochs;
+            bool camera_present_at_initialization = false;
+            bool camera_present_at_frame = false;
+        };
+
+        class TracingRenderSession final : public RenderSession
+        {
+        public:
+            TracingRenderSession(
+                std::vector<std::string>& r_events,
+                RenderSessionObservation& r_observation)
+                : m_events(r_events), m_observation(r_observation)
+            {
+            }
+
+            ApplicationServiceResult initialize(
+                const rendering::RenderFrameSnapshot& p_snapshot,
+                const platform::NativeWindowHandle&,
+                std::uint32_t,
+                std::uint32_t,
+                scene::SceneEpoch p_scene_epoch) override
+            {
+                m_events.push_back("renderer:init");
+                m_observation.initial_epoch = p_scene_epoch;
+                m_observation.camera_present_at_initialization =
+                    p_snapshot.active_camera().has_value();
+                return { true, 0, {} };
+            }
+
+            ApplicationServiceResult render_frame(
+                const rendering::RenderFrameSnapshot& p_snapshot,
+                std::uint32_t,
+                std::uint32_t,
+                scene::SceneEpoch p_scene_epoch) override
+            {
+                m_events.push_back("renderer:frame");
+                m_observation.camera_present_at_frame =
+                    p_snapshot.active_camera().has_value();
+                m_observation.frame_epochs.push_back(p_scene_epoch);
+                return { true, 0, {} };
+            }
+
+            ApplicationServiceResult shutdown() override
+            {
+                m_events.push_back("renderer:shutdown");
+                return { true, 0, {} };
+            }
+
+        private:
+            std::vector<std::string>& m_events;
+            RenderSessionObservation& m_observation;
         };
 
         class QueuedDisplay final : public DisplayManager
@@ -219,14 +346,11 @@ namespace Wesd::tests
         class DisplayProject final : public Project
         {
         public:
-            DisplayProject(EngineContext& r_engine, bool& r_observed_input)
-                : Project(ProjectConfig{}),
-                  m_engine(r_engine),
+            explicit DisplayProject(bool& r_observed_input)
+                : Project(make_config()),
                   m_observed_input(r_observed_input)
             {
             }
-
-            bool requires_display() const noexcept override { return true; }
 
             bool begin_frame(float p_delta) override
             {
@@ -234,12 +358,18 @@ namespace Wesd::tests
                 int height = 0;
                 display().framebuffer_size(width, height);
                 m_observed_input = width == 640 && height == 480 &&
-                    m_engine.input().was_key_pressed(KeyCode::A);
+                    input().was_key_pressed(KeyCode::A);
                 return Project::begin_frame(p_delta);
             }
 
         private:
-            EngineContext& m_engine;
+            static ProjectConfig make_config()
+            {
+                ProjectConfig config;
+                config.display_enabled = true;
+                return config;
+            }
+
             bool& m_observed_input;
         };
 
@@ -280,10 +410,9 @@ namespace Wesd::tests
                  }},
                 log_output);
             host.run(
-                [&observed_input](ProjectContext& p_context)
+                [&observed_input](ProjectContext&)
                 {
-                    return std::make_unique<DisplayProject>(
-                        p_context.engine, observed_input);
+                    return std::make_unique<DisplayProject>(observed_input);
                 });
             require(observed_input,
                     "ApplicationHost did not poll its display and dispatch input before project hooks");
@@ -294,7 +423,12 @@ namespace Wesd::tests
         {
             std::vector<std::string> events;
             std::ostringstream log_output;
-            ApplicationHost host({ { 1, 8 }, 1 }, log_output);
+            ApplicationHostOptions options;
+            options.engine = { 1, 8 };
+            options.frame_limit = 1;
+            options.physics_fixed_step = 1.0e-9f;
+            options.max_physics_steps = 1;
+            ApplicationHost host(std::move(options), log_output);
             host.run(
                 [&events](ProjectContext&)
                 {
@@ -303,11 +437,70 @@ namespace Wesd::tests
 
             const auto begin = std::find(events.begin(), events.end(), "begin");
             const auto process = std::find(events.begin(), events.end(), "process");
+            const auto physics = std::find(events.begin(), events.end(), "physics");
             const auto node_process =
                 std::find(events.begin(), events.end(), "node:process:start");
             const auto end = std::find(events.begin(), events.end(), "end");
-            require(begin < process && process < node_process && node_process < end,
-                "application host did not bracket scene processing with frame hooks");
+            require(begin < process && process < physics &&
+                    physics < node_process && node_process < end,
+                "application host did not order frame, physics, scene, and end hooks");
+        }
+
+        void application_host_owns_render_session_and_tracks_scene_epoch(
+            const TestOptions&)
+        {
+            std::vector<std::string> events;
+            RenderSessionObservation observation;
+            std::ostringstream log_output;
+            ApplicationHostOptions options;
+            options.engine = { 1, 8 };
+            options.frame_limit = 2;
+            options.display_manager_factory =
+                [](const ProjectConfig&, InputBus& r_input, std::string&)
+                {
+                    return std::make_unique<QueuedDisplay>(r_input);
+                };
+            options.render_session_factory =
+                [&events, &observation](const ProjectConfig&, std::string&)
+                {
+                    return std::make_unique<TracingRenderSession>(
+                        events, observation);
+                };
+            ApplicationHost host(std::move(options), log_output);
+            host.run(
+                [&events](ProjectContext&)
+                {
+                    return std::make_unique<RenderHostProject>(events);
+                });
+
+            const auto project_init =
+                std::find(events.begin(), events.end(), "project:init");
+            const auto render_init =
+                std::find(events.begin(), events.end(), "renderer:init");
+            const auto project_process =
+                std::find(events.begin(), events.end(), "project:process");
+            const auto node_process =
+                std::find(events.begin(), events.end(), "render-node:process:start");
+            const auto project_end =
+                std::find(events.begin(), events.end(), "project:end");
+            const auto render_frame =
+                std::find(events.begin(), events.end(), "renderer:frame");
+            const auto render_shutdown =
+                std::find(events.begin(), events.end(), "renderer:shutdown");
+            require(project_init < render_init && render_init < project_process &&
+                    project_process < node_process && node_process < project_end &&
+                    project_end < render_frame && render_frame < render_shutdown,
+                "application host did not own renderer session ordering");
+            require(observation.camera_present_at_initialization &&
+                    observation.camera_present_at_frame,
+                "application host did not extract active-world snapshots");
+            require(observation.frame_epochs.size() == 2 &&
+                    observation.frame_epochs.front().structure_revision >
+                        observation.initial_epoch.structure_revision,
+                "application host did not report structural scene changes");
+            require(observation.frame_epochs.back().generation >
+                    observation.initial_epoch.generation,
+                "application host did not report a safe-point scene replacement");
         }
 
         void application_host_finalizes_after_project_failure(const TestOptions&)
@@ -596,6 +789,8 @@ namespace Wesd::tests
             application_host_owns_opt_in_display_and_dispatches_input });
         r_tests.push_back({ "application", "frame-hook-order",
             application_host_orders_frame_hooks_around_scene_processing });
+        r_tests.push_back({ "application", "host-render-session",
+            application_host_owns_render_session_and_tracks_scene_epoch });
         r_tests.push_back({ "application", "failure-cleanup",
             application_host_finalizes_after_project_failure });
         r_tests.push_back({ "application", "missing-factory",

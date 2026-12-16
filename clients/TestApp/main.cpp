@@ -621,7 +621,7 @@ namespace
                     m_engine.input().is_mouse_button_down(Wesd::MouseButton::Right);
                 if (capture_cursor != m_cursor_captured)
                 {
-                    display().set_cursor_captured(capture_cursor);
+                    request_cursor_capture(capture_cursor);
                     m_cursor_captured = capture_cursor;
                 }
                 if (m_camera_controller.update(
@@ -663,11 +663,6 @@ namespace
         {
             m_renderer_result = m_rendering_manager.shutdown();
             Wesd::Project::finalise();
-        }
-
-        bool requires_display() const noexcept override
-        {
-            return true;
         }
 
         Wesd::EngineContext& m_engine;
@@ -955,6 +950,7 @@ int main(int argc, char** argv)
             options.renderer.shadow_capture_directory = options.shadow_capture_directory;
         Wesd::ProjectConfig project_config;
         project_config.title = "TestApp";
+        project_config.display_enabled = true;
         Wesd::rendering::RendererResult result;
         Wesd::ApplicationHost host(
             {{1, 8}, 0,

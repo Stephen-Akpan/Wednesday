@@ -105,6 +105,7 @@ namespace Wesd::scene
         World& operator=(const World&) = delete;
 
         NodeHandle root() const;
+        std::uint64_t structure_revision() const;
         NodeHandle add_child(
             NodeHandle p_parent,
             std::unique_ptr<Node> p_node,
@@ -151,6 +152,7 @@ namespace Wesd::scene
         };
 
         void verify_owner_thread() const;
+        void verify_structure_revision_available() const;
         NodeHandle allocate_node(std::unique_ptr<Node> p_node, PersistentId p_id);
         Node* resolve(NodeHandle p_handle);
         const Node* resolve(NodeHandle p_handle) const;
@@ -178,6 +180,7 @@ namespace Wesd::scene
         std::unordered_map<PersistentId, NodeHandle> m_persistent_ids;
         NodeHandle m_root;
         PersistentId m_next_persistent_id = 2;
+        std::uint64_t m_structure_revision = 0;
         bool m_persistent_id_exhausted = false;
         bool m_entered = false;
         bool m_traversing = false;
