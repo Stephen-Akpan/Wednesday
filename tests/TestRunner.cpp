@@ -15,6 +15,7 @@ namespace Wesd::tests
     void register_math_tests(std::vector<TestCase>& r_tests);
     void register_memory_tests(std::vector<TestCase>& r_tests);
     void register_performance_metrics_tests(std::vector<TestCase>& r_tests);
+    void register_physics_tests(std::vector<TestCase>& r_tests);
     void register_render_scene_data_tests(std::vector<TestCase>& r_tests);
     void register_render_world_tests(std::vector<TestCase>& r_tests);
     void register_scene_host_tests(std::vector<TestCase>& r_tests);
@@ -38,6 +39,7 @@ namespace Wesd::tests
         register_math_tests(tests);
         register_memory_tests(tests);
         register_performance_metrics_tests(tests);
+        register_physics_tests(tests);
         register_render_scene_data_tests(tests);
         register_render_world_tests(tests);
         register_scene_host_tests(tests);

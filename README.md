@@ -18,6 +18,11 @@ and its games is not a goal.
 - **Asynchronous assets:** a bounded worker pool and CPU-only glTF/GLB static
   scene importer. Import work stays off the rendering thread; published scene
   data is immutable.
+- **Headless physics:** pinned Jolt Physics backend with fixed-step static,
+  kinematic, and dynamic bodies; box, sphere, and capsule shapes; impulses;
+  pose synchronization; and raycasts. Physics body nodes are serialized in
+  project scenes. Physics transforms require unit scale without shear.
+  Character controllers and contact events are not implemented.
 - **Input foundation:** an `EngineContext`-owned typed `InputBus` with
   thread-safe event posting, owner-thread dispatch, key/button state, and
   mouse and focus events.
@@ -54,7 +59,8 @@ Animation, skinning, and editor features remain unsupported.
 - Windows x64 with Visual Studio 2022 C++ tools and Windows SDK
 - CMake 3.20 or newer
 - Git, including submodule support
-- Internet access on the first configure to fetch the pinned JSON dependency
+- Internet access on the first configure to fetch the pinned JSON and Jolt
+  dependencies
 
 The optional Vulkan renderer also needs a Vulkan SDK. DiligentCore and GLFW
 are brought in through the `vendor/DiligentEngine` submodule. Windows x64 is
@@ -201,13 +207,16 @@ timings are observations rather than performance promises.
 ## Architecture and verification
 
 The renderer is optional: the engine core and ordinary test suite do not
-require a window, graphics SDK, or GPU. GPU resource creation, updates, and
-submission stay on the renderer thread; worker threads handle CPU-side asset
-work. The input bus accepts queued events across threads and dispatches them
-on its owning thread. The project runtime loads versioned project and scene
-files, owns world lifecycle, and feeds immutable world snapshots to the
-renderer. Dynamic GPU topology, physics, audio, scripting, and editor features
-are outside the current scope.
+require a window, graphics SDK, or GPU. The headless core includes the Jolt
+physics backend. GPU resource creation, updates, and submission stay on the
+renderer thread; worker threads handle CPU-side asset work. The input bus
+accepts queued events across threads and dispatches them on its owning thread.
+The project runtime loads versioned project and scene files, owns world
+lifecycle, and feeds immutable world snapshots to the renderer. Character
+controllers, contact events, audio, scripting, and editor features remain
+unsupported.
+Projects can configure physics defaults through `ProjectConfig::physics_world`;
+the project manifest does not yet serialize physics-world settings.
 
 The Windows x64 Debug and Release configurations build with MSVC. The test
 suite covers the headless core and optional D3D12/Vulkan runtime, material,

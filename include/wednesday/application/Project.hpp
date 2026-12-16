@@ -2,6 +2,7 @@
 
 #include "wednesday/application/DisplayManager.hpp"
 #include "wednesday/core/input/InputBus.hpp"
+#include "wednesday/physics/PhysicsWorld.hpp"
 #include "wednesday/scene/SceneHost.hpp"
 #include "wednesday/serialization/SceneSerializer.hpp"
 
@@ -10,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace Wesd
 {
@@ -25,6 +27,7 @@ namespace Wesd
         bool rendering_enabled = false;
         std::optional<std::string> renderer_backend;
         std::optional<bool> renderer_vsync;
+        physics::PhysicsWorldConfig physics_world;
     };
 
     class Project
@@ -46,6 +49,7 @@ namespace Wesd
         const ProjectConfig& configuration() const noexcept;
         InputBus& input();
         DisplayManager& display();
+        physics::PhysicsWorld& physics_world();
         void request_cursor_capture(bool p_captured) noexcept;
         void set_static_scene_loader(
             serialization::StaticSceneAssetLoader p_loader);
@@ -60,10 +64,20 @@ namespace Wesd
     private:
         friend class ApplicationHost;
 
+        struct PhysicsBodyBinding
+        {
+            scene::NodeHandle node;
+            physics::BodyHandle body;
+            std::uint64_t settings_revision = 0;
+        };
+
         bool run_frame(
             float p_delta,
             float p_physics_fixed_step,
             std::uint32_t p_max_physics_steps);
+        void synchronize_physics_bodies(float p_delta);
+        void synchronize_dynamic_body_transforms();
+        void clear_physics_bodies();
         void set_input(InputBus* p_input) noexcept;
         void set_display(DisplayManager* p_display) noexcept;
         std::optional<bool> take_cursor_capture_request() noexcept;
@@ -72,6 +86,8 @@ namespace Wesd
         serialization::StaticSceneAssetLoader m_static_scene_loader;
         std::unique_ptr<scene::World> m_initial_world;
         std::unique_ptr<scene::SceneHost> m_scene_host;
+        std::unique_ptr<physics::PhysicsWorld> m_physics_world;
+        std::vector<PhysicsBodyBinding> m_physics_bodies;
         InputBus* m_input = nullptr;
         DisplayManager* m_display = nullptr;
         std::optional<bool> m_cursor_capture_request;

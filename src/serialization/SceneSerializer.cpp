@@ -1,6 +1,7 @@
 #include "wednesday/serialization/SceneSerializer.hpp"
 
 #include "SerializationIO.hpp"
+#include "wednesday/scene/PhysicsNodes.hpp"
 #include "wednesday/scene/RenderNodes.hpp"
 
 #include <nlohmann/json.hpp>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 
@@ -24,6 +26,108 @@ namespace Wesd::serialization
         Json encode_vector(const math::Vector3& p_vector)
         {
             return Json::array({ p_vector.x, p_vector.y, p_vector.z });
+        }
+
+        const Json& required_field(const Json& p_object, const char* p_name);
+        math::Real read_real(const Json& p_value, const std::string& p_field);
+        math::Vector3 read_vector(
+            const Json& p_value,
+            const std::string& p_field);
+
+        const char* encode_motion_type(physics::MotionType p_motion_type)
+        {
+            switch (p_motion_type)
+            {
+            case physics::MotionType::Static:
+                return "static";
+            case physics::MotionType::Kinematic:
+                return "kinematic";
+            case physics::MotionType::Dynamic:
+                return "dynamic";
+            }
+            throw std::invalid_argument("cannot serialize an invalid physics motion type");
+        }
+
+        Json encode_shape(const physics::Shape& p_shape)
+        {
+            return std::visit([](const auto& shape) -> Json
+            {
+                using T = std::decay_t<decltype(shape)>;
+                if constexpr (std::is_same_v<T, physics::BoxShape>)
+                {
+                    return {
+                        { "type", "box" },
+                        { "half_extents", encode_vector(shape.half_extents) }
+                    };
+                }
+                else if constexpr (std::is_same_v<T, physics::SphereShape>)
+                {
+                    return {
+                        { "type", "sphere" },
+                        { "radius", shape.radius }
+                    };
+                }
+                else
+                {
+                    return {
+                        { "type", "capsule" },
+                        { "half_height", shape.half_height },
+                        { "radius", shape.radius }
+                    };
+                }
+            }, p_shape);
+        }
+
+        physics::MotionType read_motion_type(const Json& p_value)
+        {
+            if (!p_value.is_string())
+                throw std::invalid_argument("physics motion_type must be a string");
+            const std::string value = p_value.get<std::string>();
+            if (value == "static")
+                return physics::MotionType::Static;
+            if (value == "kinematic")
+                return physics::MotionType::Kinematic;
+            if (value == "dynamic")
+                return physics::MotionType::Dynamic;
+            throw std::invalid_argument("physics motion_type is not recognized");
+        }
+
+        physics::Shape read_shape(const Json& p_value)
+        {
+            if (!p_value.is_object())
+                throw std::invalid_argument("physics shape must be an object");
+            const Json& type = required_field(p_value, "type");
+            if (!type.is_string())
+                throw std::invalid_argument("physics shape type must be a string");
+            const std::string shape_type = type.get<std::string>();
+            if (shape_type == "box")
+            {
+                return physics::BoxShape{
+                    read_vector(
+                        required_field(p_value, "half_extents"),
+                        "physics_body.shape.half_extents")
+                };
+            }
+            if (shape_type == "sphere")
+            {
+                return physics::SphereShape{
+                    read_real(
+                        required_field(p_value, "radius"),
+                        "physics_body.shape.radius")
+                };
+            }
+            if (shape_type == "capsule")
+            {
+                return physics::CapsuleShape{
+                    read_real(
+                        required_field(p_value, "half_height"),
+                        "physics_body.shape.half_height"),
+                    read_real(
+                        required_field(p_value, "radius"),
+                        "physics_body.shape.radius")
+                };
+            }
+            throw std::invalid_argument("physics shape type is not recognized");
         }
 
         Json encode_node(const World& p_world, NodeHandle p_handle)
@@ -78,6 +182,16 @@ namespace Wesd::serialization
                     { "color", encode_vector(light->color()) },
                     { "intensity", light->intensity() },
                     { "casts_shadows", light->casts_shadows() }
+                };
+            }
+            else if (const auto* body =
+                         dynamic_cast<const scene::PhysicsBodyNode*>(node))
+            {
+                encoded["type"] = "PhysicsBodyNode";
+                encoded["physics_body"] = {
+                    { "motion_type", encode_motion_type(body->motion_type()) },
+                    { "shape", encode_shape(body->shape()) },
+                    { "mass", body->mass() }
                 };
             }
             encoded["children"] = std::move(children);
@@ -292,6 +406,25 @@ namespace Wesd::serialization
                                       "light.intensity"),
                             casts_shadows.get<bool>());
                     node = std::move(light_node);
+                }
+                else if (type == "PhysicsBodyNode")
+                {
+                    const Json& body =
+                        required_field(p_node_json, "physics_body");
+                    if (!body.is_object())
+                        throw std::invalid_argument(
+                            "physics_body settings must be an object");
+                    auto body_node =
+                        std::make_unique<scene::PhysicsBodyNode>(
+                            name.get<std::string>());
+                    body_node->set_motion_type(read_motion_type(
+                        required_field(body, "motion_type")));
+                    body_node->set_shape(read_shape(
+                        required_field(body, "shape")));
+                    body_node->set_mass(read_real(
+                        required_field(body, "mass"),
+                        "physics_body.mass"));
+                    node = std::move(body_node);
                 }
                 else
                 {

@@ -46,6 +46,29 @@ if(WEDNESDAY_ENABLE_GRAPHICS_TESTS AND NOT WEDNESDAY_BUILD_RENDERER)
         "WEDNESDAY_ENABLE_GRAPHICS_TESTS requires WEDNESDAY_BUILD_RENDERER=ON.")
 endif()
 
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "Build Jolt as a static library" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "Use Wednesday warning settings" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "Disabled for Wednesday" FORCE)
+set(JPH_USE_DX12 OFF CACHE BOOL "Physics does not use GPU compute" FORCE)
+set(JPH_USE_VK OFF CACHE BOOL "Physics does not use GPU compute" FORCE)
+set(JPH_USE_MTL OFF CACHE BOOL "Physics does not use GPU compute" FORCE)
+if(MSVC)
+    set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL
+        "Use the same MSVC runtime as Wednesday" FORCE)
+endif()
+
+FetchContent_Declare(
+    JoltPhysics
+    GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
+    GIT_TAG cf16769bb0ede9c45d57d06068ff0689e9702f5c
+    GIT_SHALLOW FALSE
+    SOURCE_SUBDIR Build
+)
+FetchContent_MakeAvailable(JoltPhysics)
+
 if(WEDNESDAY_BUILD_RENDERER)
     if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR
@@ -110,6 +133,16 @@ add_library(wednesday_math INTERFACE)
 target_include_directories(wednesday_math INTERFACE include)
 target_compile_features(wednesday_math INTERFACE cxx_std_20)
 
+add_library(wednesday_physics
+    src/physics/PhysicsWorld.cpp
+)
+target_include_directories(wednesday_physics PUBLIC include)
+target_compile_features(wednesday_physics PUBLIC cxx_std_20)
+target_link_libraries(wednesday_physics
+    PUBLIC wednesday_math
+    PRIVATE Jolt)
+set_target_properties(wednesday_physics PROPERTIES CXX_EXTENSIONS OFF)
+
 add_library(wednesday_core
     src/application/ApplicationHost.cpp
     src/application/Project.cpp
@@ -127,6 +160,7 @@ add_library(wednesday_core
     src/serialization/ProjectSerializer.cpp
     src/serialization/SceneSerializer.cpp
     src/scene/RenderNodes.cpp
+    src/scene/PhysicsNodes.cpp
     src/scene/SceneHost.cpp
     src/scene/World.cpp
 )
@@ -136,7 +170,9 @@ target_include_directories(wednesday_core PRIVATE
     "${WEDNESDAY_STB_INCLUDE}"
     "${WEDNESDAY_JSON_INCLUDE}")
 target_compile_features(wednesday_core PUBLIC cxx_std_20)
-target_link_libraries(wednesday_core PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(wednesday_core
+    PUBLIC wednesday_physics
+    PRIVATE nlohmann_json::nlohmann_json)
 set_target_properties(wednesday_core PROPERTIES CXX_EXTENSIONS OFF)
 if(WEDNESDAY_BUILD_RENDERER)
     target_link_libraries(wednesday_renderer PRIVATE wednesday_core)
@@ -153,6 +189,7 @@ add_executable(wednesday
     tests/MathTests.cpp
     tests/MemoryTests.cpp
     tests/PerformanceMetricsTests.cpp
+    tests/PhysicsTests.cpp
     tests/RenderSceneDataTests.cpp
     tests/RenderWorldTests.cpp
     tests/SceneHostTests.cpp
@@ -231,6 +268,7 @@ endif()
 
 if(MSVC)
     target_compile_options(wednesday_core PRIVATE /W4 /permissive-)
+    target_compile_options(wednesday_physics PRIVATE /W4 /permissive-)
     target_compile_options(wednesday PRIVATE /W4 /permissive-)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE /W4 /permissive-)
@@ -240,6 +278,7 @@ if(MSVC)
     endif()
 else()
     target_compile_options(wednesday_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(wednesday_physics PRIVATE -Wall -Wextra -Wpedantic)
     target_compile_options(wednesday PRIVATE -Wall -Wextra -Wpedantic)
     if(WEDNESDAY_BUILD_RENDERER)
         target_compile_options(wednesday_renderer PRIVATE -Wall -Wextra -Wpedantic)
